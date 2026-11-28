@@ -156,18 +156,18 @@ impl PackBlock {
     pub fn parse(buffer: &[u8; Self::PK2_FILE_BLOCK_SIZE]) -> Result<Self, InvalidPackEntryType> {
         let mut entries: [PackEntry; Self::PK2_FILE_BLOCK_ENTRY_COUNT] = Default::default();
         for (entry, buffer) in
-            zip(&mut entries, buffer.chunks_exact(PackEntry::PK2_FILE_ENTRY_SIZE))
+            zip(&mut entries, buffer.as_chunks::<{ PackEntry::PK2_FILE_ENTRY_SIZE }>().0)
         {
-            *entry = PackEntry::parse(buffer.try_into().unwrap())?;
+            *entry = PackEntry::parse(buffer)?;
         }
         Ok(PackBlock { entries })
     }
 
     pub fn write_to(&self, buffer: &mut [u8; Self::PK2_FILE_BLOCK_SIZE]) {
         for (entry, buffer) in
-            zip(&self.entries, buffer.chunks_exact_mut(PackEntry::PK2_FILE_ENTRY_SIZE))
+            zip(&self.entries, buffer.as_chunks_mut::<{ PackEntry::PK2_FILE_ENTRY_SIZE }>().0)
         {
-            entry.write_to(buffer.try_into().unwrap());
+            entry.write_to(buffer);
         }
     }
 }

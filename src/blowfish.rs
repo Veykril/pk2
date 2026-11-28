@@ -80,13 +80,11 @@ impl Blowfish {
     }
 
     pub fn encrypt(&self, data: &mut [u8]) {
-        data.chunks_exact_mut(8)
-            .for_each(|data| self.encrypt_block(data.try_into().unwrap_or_else(|_| unreachable!())))
+        data.as_chunks_mut::<8>().0.iter_mut().for_each(|block| self.encrypt_block(block))
     }
 
     pub fn decrypt(&self, data: &mut [u8]) {
-        data.chunks_exact_mut(8)
-            .for_each(|data| self.decrypt_block(data.try_into().unwrap_or_else(|_| unreachable!())))
+        data.as_chunks_mut::<8>().0.iter_mut().for_each(|block| self.decrypt_block(block))
     }
 
     #[inline(always)]
