@@ -1,6 +1,6 @@
 [package]
 name = "pk2-sync"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Lukas Wirth <lukastw97@gmail.com>"]
 description = "Crate for interacting with Silkroad Online's pk2 archive format"
@@ -11,7 +11,7 @@ readme = "../../README.md"
 categories = ["filesystem"]
 
 [dependencies]
-pk2 = { path = "../../", features = ["std"], version = "0.3.0" }
+pk2 = { path = "../../", features = ["std"], version = "0.4.0" }
 
 [dev-dependencies]
-pk2 = { path = "../../", features = ["std"], version = "0.3.0"  }
+pk2 = { path = "../../", features = ["std"], version = "0.4.0"  }

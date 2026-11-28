@@ -1,6 +1,6 @@
 [package]
 name = "pk2_mate"
-version = "0.0.0"
+version = "0.1.0"
 authors = ["Lukas Wirth <lukastw97@gmail.com>"]
 edition = "2024"
 publish = false

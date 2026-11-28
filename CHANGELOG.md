@@ -4,6 +4,8 @@ Notable changes to `pk2`, `pk2-sync`, and `pk2_mate` are recorded here.
 
 ## Unreleased
 
+## pk2 0.4.0, pk2-sync 0.2.0, pk2_mate 0.1.0 (2026-11-28)
+
 ### Added
 
 - `pk2`: Added `Blowfish::new_with_salt` for caller-supplied salts and exposed the default salt as `Blowfish::PK2_SALT`. `Blowfish::new` continues to use the default PK2 salt.
