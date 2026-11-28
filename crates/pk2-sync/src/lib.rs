@@ -2,6 +2,8 @@ pub mod fs;
 use self::fs::{Directory, File, FileMut};
 
 mod io;
+mod page_aligned;
+pub use self::page_aligned::{PK2_PAGE_SIZE, PageAligned};
 
 use std::io::{Cursor, Error as IoError, ErrorKind as IoErrorKind, Result as IoResult};
 use std::marker::PhantomData;
@@ -51,12 +53,15 @@ pub trait LockChoice {
 
 macro_rules! gen_type_aliases {
     ($lock:ident) => {
-        pub type Pk2<Buffer = std::fs::File> = crate::Pk2<Buffer, $lock>;
+        pub type Pk2<Buffer = crate::PageAligned<std::fs::File>> = crate::Pk2<Buffer, $lock>;
 
-        pub type File<'pk2, Buffer = std::fs::File> = crate::fs::File<'pk2, Buffer, $lock>;
-        pub type FileMut<'pk2, Buffer = std::fs::File> = crate::fs::FileMut<'pk2, Buffer, $lock>;
-        pub type DirEntry<'pk2, Buffer = std::fs::File> = crate::fs::DirEntry<'pk2, Buffer, $lock>;
-        pub type Directory<'pk2, Buffer = std::fs::File> =
+        pub type File<'pk2, Buffer = crate::PageAligned<std::fs::File>> =
+            crate::fs::File<'pk2, Buffer, $lock>;
+        pub type FileMut<'pk2, Buffer = crate::PageAligned<std::fs::File>> =
+            crate::fs::FileMut<'pk2, Buffer, $lock>;
+        pub type DirEntry<'pk2, Buffer = crate::PageAligned<std::fs::File>> =
+            crate::fs::DirEntry<'pk2, Buffer, $lock>;
+        pub type Directory<'pk2, Buffer = crate::PageAligned<std::fs::File>> =
             crate::fs::Directory<'pk2, Buffer, $lock>;
         /// Read-only versions of the API types.
         pub mod readonly {
@@ -138,7 +143,7 @@ pub struct Pk2<Buffer, L: LockChoice> {
     유령: PhantomData<Buffer>,
 }
 
-impl<L: LockChoice> Pk2<stdfs::File, L> {
+impl<L: LockChoice> Pk2<PageAligned<stdfs::File>, L> {
     /// Creates a new [`File`](stdfs::File) based archive at the given path.
     pub fn create_new<P: AsRef<Path>, K: AsRef<[u8]>>(path: P, key: K) -> OpenResult<Self> {
         let file = stdfs::OpenOptions::new()
@@ -146,7 +151,7 @@ impl<L: LockChoice> Pk2<stdfs::File, L> {
             .write(true)
             .read(true)
             .open(path.as_ref())?;
-        Self::_create_impl(file, key)
+        Self::_create_impl(PageAligned::new(file)?, key)
     }
 
     /// Opens an archive at the given path.
@@ -155,7 +160,7 @@ impl<L: LockChoice> Pk2<stdfs::File, L> {
     /// operations on the file making this operation potentially slow.
     pub fn open<P: AsRef<Path>, K: AsRef<[u8]>>(path: P, key: K) -> OpenResult<Self> {
         let file = stdfs::OpenOptions::new().write(true).read(true).open(path)?;
-        Self::_open_in_impl(file, key)
+        Self::_open_in_impl(PageAligned::new(file)?, key)
     }
 }
 

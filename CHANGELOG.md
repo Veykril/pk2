@@ -7,13 +7,19 @@ Notable changes to `pk2`, `pk2-sync`, and `pk2_mate` are recorded here.
 ### Added
 
 - `pk2`: Added `Blowfish::new_with_salt` for caller-supplied salts and exposed the default salt as `Blowfish::PK2_SALT`. `Blowfish::new` continues to use the default PK2 salt.
+- `pk2-sync`: Added `PageAligned`, an io wrapper that keeps a stream zero-padded to a multiple of `PK2_PAGE_SIZE` (4096 bytes), as the Silkroad client requires. `Pk2::create_new` and `Pk2::open` use it automatically; wrap other streams in it before passing them to `Pk2::open_in` or `Pk2::create_new_in`. Appends are written into the padding left by earlier writes, so files are still stored contiguously.
 
 ### Fixed
 
 - `pk2`: Corrected the archive entry layout to use an 89-byte filename field instead of an 81-byte filename followed by an access timestamp. Writing now supports filenames of up to 88 encoded bytes plus a null terminator. Entry size and the offsets of creation time, modification time, and subsequent fields are unchanged.
 - `pk2_mate`: Stopped restoring access times during extraction, since PK2 archives do not store them.
+- `pk2-sync`, `pk2_mate`: Archives created or opened for writing from a path, including by `pack`, `repack` and `patch`, now stay zero-padded to a multiple of 4096 bytes. The Silkroad client reads archives in 4096-byte pages and fails reads that touch a trailing partial page, which could corrupt or crash on files stored near the end of the archive.
 
 ### Removed
 
 - **Breaking:** Removed `pk2::entry::NonEmptyEntry::access_time`.
 - **Breaking:** Removed `access_time()` from `pk2-sync`'s `File`, `FileMut`, and `Directory`, and `set_access_time()` from `FileMut`. Callers must stop reading or setting archive access times; creation and modification times remain supported.
+
+### Changed
+
+- **Breaking:** `pk2-sync`'s `Pk2::create_new` and `Pk2::open` now return `Pk2<PageAligned<std::fs::File>>`, and the default `Buffer` type parameter of the writable `Pk2`, `File`, `FileMut`, `DirEntry` and `Directory` aliases is now `PageAligned<std::fs::File>`. Code naming `Pk2<std::fs::File>` explicitly must switch to the new type or the default. `Pk2::open_readonly` and the `readonly` aliases are unchanged.
