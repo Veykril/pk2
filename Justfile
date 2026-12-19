@@ -33,6 +33,10 @@ features:
 test-all-features:
     cargo nextest run --workspace --all-features
 
+# Verify one archive or a local directory of archives without modifying them
+corpus $PK2_CORPUS:
+    cargo nextest run -p pk2-ops --test compatibility --run-ignored only
+
 # Build documentation
 docs:
     cargo doc --workspace --no-deps --document-private-items
