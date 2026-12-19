@@ -114,7 +114,8 @@ where
         let len = buf.len();
         let rem_len = self.remaining_len();
         buf.resize(len + rem_len, 0);
-        self.read_exact(&mut buf[len..]).map(|()| rem_len)
+        self.read_exact(&mut buf[len..]).inspect_err(|_| buf.truncate(len))?;
+        Ok(rem_len)
     }
 }
 
@@ -232,16 +233,12 @@ where
             .expect("invalid file object")
     }
 
-    fn fetch_data(&mut self) -> io::Result<()> {
-        let (pos_data, size) = self.entry().file_data().unwrap();
-        self.data.get_mut().resize(size as usize, 0);
-        self.archive
-            .stream
-            .with_lock(|buffer| crate::io::read_exact_at(buffer, pos_data, self.data.get_mut()))
-    }
-
     fn try_fetch_data(&mut self) -> io::Result<()> {
-        if self.data.get_ref().is_empty() && self.size() > 0 { self.fetch_data() } else { Ok(()) }
+        if self.data.get_ref().is_empty() && self.size() > 0 {
+            File::new(self.archive, self.chain, self.entry_index)
+                .read_to_end(self.data.get_mut())?;
+        }
+        Ok(())
     }
 }
 
