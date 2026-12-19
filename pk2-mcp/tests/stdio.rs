@@ -123,7 +123,10 @@ impl Mcp {
 
 impl Drop for Mcp {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.child.stdin.take());
+        if !matches!(self.lines.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected)) {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();

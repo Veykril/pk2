@@ -251,11 +251,26 @@ directly to the host filesystem, outside the archive transaction. See the
 
 ## Testing
 
-Tests are located in:
-- `pk2/src/` - Unit tests within modules (e.g., `entry.rs`)
-- `pk2/tests/test.rs` - Integration tests for archive creation and manipulation
+Install `just` and `cargo-nextest`, then run `just test` for the workspace or
+`just ci` for tests, the no-std check, Clippy and formatting. `just test -E
+'binary(model)'` selects the filesystem model. Properties default to 32 cases
+and a fixed seed. Set `PROPTEST_CASES` and `PROPTEST_RNG_SEED` to replay a run.
+Promote minimized failing traces to focused regression tests.
 
-Run tests with:
-```bash
-cargo test --all
-```
+| Command | Scope |
+| --- | --- |
+| `just extended 256 424242` | Optimized property suites with an explicit case count and seed |
+| `just corpus Particles.pk2` | Read-only verification of a local file or directory; `PK2_KEY` overrides the default key |
+| `just coverage` | Workspace summary and `target/lcov.info` using `cargo-llvm-cov` and `rustup component add llvm-tools-preview` |
+| `just mutations` | `cargo-mutants` probes for record pagination; inspect `target/mutants.out` for survivors |
+| `just fuzz 60` | One minute of generated archive edits; Linux uses `cargo-fuzz` and nightly Rust, Windows MSVC uses `clang-cl` and uninstrumented libFuzzer |
+
+`tests/format.rs` checks the wire layout. `pk2-sync` compares file operations
+with a tree model and injects stream failures. `pk2-ops` checks staged versus
+published state and reads independently constructed fixtures. Both binaries
+exercise the same query records in `test-data/queries.rs`.
+
+The extended checks run separately from pull requests. The workflow records
+the property seed and retains coverage, mutation reports and failing fuzz inputs.
+Replay a saved input with `cargo +nightly fuzz run archive_edits <file>`.
+Keep external game archives out of the repository and CI artifacts.

@@ -1,3 +1,7 @@
 /target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+/mutants.out*/
 Cargo.lock
 *.pk2

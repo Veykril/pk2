@@ -1,0 +1,57 @@
+name: Extended tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: properties
+            command: just extended 1024 ${{ github.run_id }}
+          - suite: coverage
+            command: just coverage
+            tool: cargo-llvm-cov
+            report: target/lcov.info
+          - suite: mutations
+            command: just mutations
+            tool: cargo-mutants
+            report: target/mutants.out
+          - suite: fuzz
+            command: just fuzz 300
+            tool: cargo-fuzz
+            report: fuzz/artifacts
+    name: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - if: matrix.suite == 'fuzz'
+        uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      - if: matrix.tool
+        uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ matrix.tool }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.suite }}
+      - run: ${{ matrix.command }}
+      - if: always() && matrix.report && (matrix.suite != 'fuzz' || failure())
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.suite }}
+          path: ${{ matrix.report }}
+          if-no-files-found: warn

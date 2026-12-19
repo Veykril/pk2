@@ -1,0 +1,25 @@
+[package]
+name = "pk2-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+pk2-sync = { path = "../crates/pk2-sync" }
+libfuzzer-sys = { version = "0.4", optional = true }
+
+[features]
+default = ["libfuzzer-sys"]
+
+[[bin]]
+name = "archive_edits"
+path = "fuzz_targets/archive_edits.rs"
+required-features = ["libfuzzer-sys"]
+test = false
+doc = false
+bench = false

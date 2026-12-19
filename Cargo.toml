@@ -9,7 +9,7 @@ repository = "https://github.com/veykril/pk2"
 license = "MIT"
 readme = "README.md"
 categories = ["encoding", "filesystem", "parser-implementations"]
-exclude = ["pk2-cli/*", "pk2-mcp/*"]
+exclude = ["pk2-cli/*", "pk2-mcp/*", "fuzz/*", "test-data/*"]
 
 [dependencies]
 encoding_rs = { version = "0.8", optional = true }
