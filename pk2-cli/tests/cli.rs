@@ -143,3 +143,37 @@ fn removal_keeps_block_continuations() {
     ok(root, &["rm", "/n/17", "/n/37"]);
     assert_eq!(ok(root, &["cat", "/n/44"]), b"ok");
 }
+
+#[path = "../../test-data/queries.rs"]
+mod query_fixture;
+
+#[test]
+fn batch_queries_and_diff_match_shared_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    query_fixture::create(&root.join("a.pk2"));
+    let cases = query_fixture::batch_cases();
+    let mut requests = Vec::new();
+    for (request, _) in &cases {
+        writeln!(requests, "{request}").unwrap();
+    }
+    let output = run(root, &["--key", query_fixture::KEY, "batch"], &requests, true);
+    let mut responses = output.stdout.as_slice().lines();
+    for (request, expected) in cases {
+        let line = responses.next().unwrap_or_else(|| panic!("missing response to {request}"));
+        let actual = serde_json::from_str(&line.unwrap()).unwrap();
+        assert_eq!(query_fixture::normalize_file_mtimes(actual), expected, "{request}");
+    }
+    assert!(responses.next().is_none(), "unexpected extra batch response");
+
+    let edits = serde_json::to_vec(&query_fixture::edits()).unwrap();
+    run(
+        root,
+        &["--key", query_fixture::KEY, "--output", "changed.pk2", "apply", "-"],
+        &edits,
+        true,
+    );
+    let output = ok(root, &["--key", query_fixture::KEY, "--json", "diff", "changed.pk2"]);
+    let actual: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(actual, query_fixture::diff());
+}

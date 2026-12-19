@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -21,7 +21,6 @@ enum Access {
 
 struct Mcp {
     child: Child,
-    input: ChildStdin,
     lines: Receiver<std::io::Result<String>>,
     reader: Option<JoinHandle<()>>,
     id: u64,
@@ -45,7 +44,6 @@ impl Mcp {
             command.arg("--read-only");
         }
         let mut child = command.spawn().expect("spawn pk2-mcp");
-        let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (sender, lines) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -55,7 +53,7 @@ impl Mcp {
                 }
             }
         });
-        let mut client = Self { child, input, lines, reader: Some(reader), id: 0 };
+        let mut client = Self { child, lines, reader: Some(reader), id: 0 };
         let initialized = client.request(
             "initialize",
             json!({
@@ -71,27 +69,18 @@ impl Mcp {
     }
 
     fn send(&mut self, message: &Value) {
-        serde_json::to_writer(&mut self.input, message).expect("write JSON-RPC request");
-        self.input.write_all(b"\n").expect("terminate JSON-RPC request");
-        self.input.flush().expect("flush JSON-RPC request");
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let id = self.id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let line = self
-            .lines
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|error| panic!("waiting for {method} #{id}: {error}"))
-            .expect("read JSON-RPC response");
-        let response: Value = serde_json::from_str(&line).unwrap_or_else(|error| {
-            panic!("invalid JSON-RPC response to {method}: {error}: {line}")
-        });
-        assert_eq!(response["jsonrpc"], "2.0", "{response}");
-        assert_eq!(response["id"], id, "{response}");
-        assert!(response.get("error").is_none(), "{method}: {response}");
-        response["result"].clone()
+        let (actual, result) = receive_rpc(&self.lines);
+        assert_eq!(actual, id, "{method}");
+        result
     }
 
     fn call(&mut self, name: &str, arguments: Value) -> Value {
@@ -100,14 +89,7 @@ impl Mcp {
 
     fn ok(&mut self, name: &str, arguments: Value) -> Value {
         let result = self.call(name, arguments);
-        assert_ne!(result["isError"], true, "{name}: {result}");
-        let content = result["content"].as_array().expect("MCP content array");
-        let text = content
-            .iter()
-            .find(|item| item["type"] == "text")
-            .and_then(|item| item["text"].as_str())
-            .unwrap_or_else(|| panic!("missing text in {name}: {result}"));
-        let page: Value = serde_json::from_str(text).expect("JSON response in text content");
+        let page = tool_page(&result);
         assert!(page["records"].is_array() && page["truncated"].is_boolean(), "{name}: {page}");
         page
     }
@@ -462,4 +444,191 @@ fn read_only_allows_queries_but_denies_archive_and_host_writes() {
     assert_text(&mcp.read("data", "/note.txt"), &["original"]);
     assert_eq!(disk_text(&path, "note.txt"), "original\n");
     assert!(!dest.exists());
+}
+
+#[path = "../../test-data/queries.rs"]
+mod query_fixture;
+
+fn assert_query_pages(mcp: &mut Mcp, tool: &str, mut args: Value, expected: &[Value]) {
+    const LIMIT: usize = 2;
+
+    args["limit"] = json!(LIMIT);
+    let mut skip = 0;
+    for (index, chunk) in expected.chunks(LIMIT).enumerate() {
+        let end = index * LIMIT + chunk.len();
+        let more = end < expected.len();
+        let mut wanted = json!({"records":chunk,"truncated":more});
+        if more {
+            wanted["next_skip"] = json!(end);
+        }
+        args["skip"] = json!(skip);
+        let page = mcp.ok(tool, args.clone());
+        assert_eq!(page, wanted, "{tool} with {args}");
+        if more {
+            skip = page["next_skip"].as_u64().unwrap();
+        }
+    }
+    for skip in [expected.len(), expected.len() + 1] {
+        args["skip"] = json!(skip);
+        assert_eq!(
+            mcp.ok(tool, args.clone()),
+            json!({"records":[],"truncated":false}),
+            "{tool} with {args}"
+        );
+    }
+}
+
+#[test]
+fn query_tools_match_cli_batch_records_with_exact_pages() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("data.pk2");
+    query_fixture::create(&path);
+    let mut mcp = Mcp::start(&[dir.path()], &[], Access::ReadWrite);
+    mcp.open("data", &path);
+
+    for (mut request, expected) in query_fixture::batch_cases() {
+        let op = request.as_object_mut().unwrap().remove("op").unwrap();
+        let tool = format!("pk2_{}", op.as_str().unwrap());
+        request["archive"] = json!("data");
+        let full = mcp.ok(&tool, request.clone());
+        if records(&expected).len() > 1 {
+            assert_query_pages(&mut mcp, &tool, request, records(&full));
+        }
+        assert_eq!(query_fixture::normalize_file_mtimes(full), expected, "{tool}");
+    }
+}
+
+#[test]
+fn archive_list_and_staged_diff_paginate_in_exact_order() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("alpha.pk2");
+    query_fixture::create(&path);
+    let mut mcp = Mcp::start(&[dir.path()], &[], Access::ReadWrite);
+    for name in ["charlie", "bravo", "delta"] {
+        let path = dir.path().join(format!("{name}.pk2"));
+        create_archive(&path, &[("note.txt", name)]);
+        mcp.open(name, &path);
+    }
+    mcp.open("alpha", &path);
+    for mut edit in query_fixture::edits() {
+        let op = edit.as_object_mut().unwrap().remove("op").unwrap();
+        let tool = format!("pk2_{}", op.as_str().unwrap());
+        edit["archive"] = json!("alpha");
+        mcp.ok(&tool, edit);
+    }
+
+    let archives = ["alpha", "bravo", "charlie", "delta"].map(|name| {
+        let path = dir.path().join(format!("{name}.pk2")).canonicalize().unwrap();
+        json!({"name":name,"path":path,"dirty":name == "alpha"})
+    });
+    assert_query_pages(&mut mcp, "pk2_archives", json!({}), &archives);
+
+    let args = json!({"archive":"alpha"});
+    let diff = query_fixture::diff();
+    assert_eq!(mcp.ok("pk2_diff", args.clone()), diff);
+    assert_query_pages(&mut mcp, "pk2_diff", args, records(&diff));
+}
+
+fn tool_request(id: u64, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+}
+
+fn receive_rpc(lines: &Receiver<std::io::Result<String>>) -> (u64, Value) {
+    let line = lines.recv_timeout(WAIT).expect("waiting for JSON-RPC response").unwrap();
+    let mut response: Value = serde_json::from_str(&line).expect("JSON-RPC response");
+    assert_eq!(response["jsonrpc"], "2.0", "{response}");
+    assert!(response.get("error").is_none(), "{response}");
+    let id = response["id"].as_u64().expect("response ID");
+    let result = response.as_object_mut().unwrap().remove("result").expect("response result");
+    (id, result)
+}
+
+fn tool_page(result: &Value) -> Value {
+    assert_ne!(result["isError"], true, "{result}");
+    let content = &result["content"][0];
+    assert_eq!(content["type"], "text", "{result}");
+    serde_json::from_str(content["text"].as_str().unwrap()).expect("JSON response in text content")
+}
+
+impl Mcp {
+    fn pipeline(&mut self, requests: [(&str, Value, Value); 2]) {
+        let mut pending = std::collections::BTreeMap::new();
+        for (name, args, expected) in requests {
+            self.id += 1;
+            self.send(&tool_request(self.id, name, args));
+            pending.insert(self.id, expected);
+        }
+        for _ in 0..pending.len() {
+            let (id, result) = receive_rpc(&self.lines);
+            let expected =
+                pending.remove(&id).unwrap_or_else(|| panic!("unexpected response ID {id}"));
+            assert_eq!(tool_page(&result), expected, "response to #{id}");
+        }
+    }
+}
+
+#[test]
+fn outstanding_requests_on_distinct_sessions_keep_replies_and_edits_separate() {
+    let dir = tempdir().unwrap();
+    let mut mcp = Mcp::start(&[dir.path()], &[], Access::ReadWrite);
+    let sessions =
+        [("left", "left baseline", "first change"), ("right", "right baseline", "second")];
+    for (name, baseline, _) in sessions {
+        let path = dir.path().join(format!("{name}.pk2"));
+        create_archive(&path, &[("note.txt", baseline)]);
+        mcp.open(name, &path);
+    }
+    mcp.pipeline(sessions.map(|(archive, _, content)| {
+        (
+            "pk2_write",
+            json!({"archive":archive,"path":"/note.txt","content":content}),
+            json!({"records":[{"op":"write","path":"/note.txt","size":content.len()}],"truncated":false}),
+        )
+    }));
+    mcp.pipeline(sessions.map(|(archive, _, text)| {
+        (
+            "pk2_read",
+            json!({"archive":archive,"path":"/note.txt"}),
+            json!({"records":[{"path":"/note.txt","line":1,"text":text}],"truncated":false}),
+        )
+    }));
+    for (name, baseline, _) in sessions {
+        assert_eq!(disk_text(&dir.path().join(format!("{name}.pk2")), "note.txt"), baseline);
+    }
+}
+
+#[test]
+fn outstanding_writes_to_one_archive_publish_together() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("data.pk2");
+    create_archive(&path, &[]);
+    let mut mcp = Mcp::start(&[dir.path()], &[], Access::ReadWrite);
+    mcp.open("data", &path);
+    mcp.pipeline(["/a", "/b"].map(|entry| {
+        (
+            "pk2_write",
+            json!({"archive":"data","path":entry,"content":entry}),
+            json!({"records":[{"op":"write","path":entry,"size":2}],"truncated":false}),
+        )
+    }));
+    mcp.ok("pk2_save", json!({"archive":"data"}));
+    assert_eq!(disk_text(&path, "a"), "/a");
+    assert_eq!(disk_text(&path, "b"), "/b");
+}
+
+#[test]
+fn stdin_eof_exits_successfully_without_publishing_unsaved_edits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("data.pk2");
+    create_archive(&path, &[("note.txt", "baseline\n")]);
+    let baseline = fs::read(&path).unwrap();
+    let mut mcp = Mcp::start(&[dir.path()], &[], Access::ReadWrite);
+    mcp.open("data", &path);
+    mcp.write("data", "/note.txt", "unsaved\n");
+    assert_text(&mcp.read("data", "/note.txt"), &["unsaved"]);
+    drop(mcp.child.stdin.take());
+    assert!(matches!(mcp.lines.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected)));
+    assert!(mcp.child.wait().unwrap().success());
+    assert_eq!(fs::read(&path).unwrap(), baseline);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

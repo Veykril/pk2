@@ -206,6 +206,37 @@ mod tests {
     use crate::{Modify, Output, Response, Writable};
 
     #[test]
+    fn pages_return_the_longest_prefix_within_both_limits() {
+        let records = [json!("a"), json!("한"), json!("\n"), json!(42)];
+        for skip in 0..=records.len() {
+            let tail = &records[skip..];
+            for limit in 1..=records.len() {
+                for bytes in 32..=56 {
+                    let mut page = Output::page(skip, limit, bytes);
+                    let result =
+                        records.iter().try_for_each(|record| page.emit(|| record.clone(), ""));
+                    let count = (1..=limit.min(tail.len()))
+                        .take_while(|&n| {
+                            serde_json::to_vec(&json!({"records":&tail[..n],"truncated":false}))
+                                .unwrap()
+                                .len()
+                                <= bytes
+                        })
+                        .count();
+                    if count == 0 && !tail.is_empty() {
+                        assert!(result.is_err());
+                        continue;
+                    }
+                    result.unwrap();
+                    let Response { records, truncated } = page.response();
+                    assert_eq!(records, tail[..count]);
+                    assert_eq!(truncated, count != tail.len());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn escaped_record_is_deferred_to_the_next_page() {
         let records = [json!("skipped"), json!("fits"), json!("\n\n\n\n")];
         let bytes = serde_json::to_vec(&Response {
