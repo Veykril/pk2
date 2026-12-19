@@ -16,11 +16,13 @@ use crate::format::{BlockOffset, ChainOffset};
 #[derive(Default, Debug)]
 pub struct ChainIndex {
     chains: HashMap<ChainOffset, PackBlockChain, FxBuildHasher>,
+    repeated_block: Option<BlockOffset>,
 }
 
 pub struct ChainIndexParser<'bm> {
     chain_index: &'bm mut ChainIndex,
     offsets_to_process: Vec<(ChainOffset, BlockOffset)>,
+    owners: HashMap<BlockOffset, ChainOffset, FxBuildHasher>,
 }
 
 impl<'bm> ChainIndexParser<'bm> {
@@ -28,7 +30,20 @@ impl<'bm> ChainIndexParser<'bm> {
         manager: &'bm mut ChainIndex,
         offsets_to_process: Vec<(ChainOffset, BlockOffset)>,
     ) -> Self {
-        ChainIndexParser { chain_index: manager, offsets_to_process }
+        let mut owners = HashMap::with_hasher(FxBuildHasher);
+        for (&chain, blocks) in &manager.chains {
+            owners.extend(blocks.offsets().map(|offset| (offset, chain)));
+        }
+        let mut offsets_to_process = offsets_to_process;
+        offsets_to_process.retain(|&(chain, offset)| {
+            if let Entry::Vacant(slot) = owners.entry(offset) {
+                slot.insert(chain);
+                true
+            } else {
+                false
+            }
+        });
+        ChainIndexParser { chain_index: manager, offsets_to_process, owners }
     }
 
     /// Abandon parsing, returning the unfinished work.
@@ -48,27 +63,36 @@ impl<'bm> ChainIndexParser<'bm> {
             return Ok(0);
         };
 
-        let block = PackBlock::parse(buffer)?;
-
-        if let Some(nb) = block.next_block() {
-            self.offsets_to_process.push((chain_index, nb))
+        let mut block = PackBlock::parse(buffer)?;
+        for entry in block.entries_mut() {
+            let Some(child) = entry.children() else { continue };
+            let head = BlockOffset(child.0);
+            match self.owners.entry(head) {
+                Entry::Vacant(slot) => {
+                    slot.insert(child);
+                    self.offsets_to_process.push((child, head));
+                }
+                Entry::Occupied(slot)
+                    if *slot.get() == child
+                        && (entry.backlink().is_some()
+                            || !self.chain_index.reaches(child, chain_index)) => {}
+                Entry::Occupied(_) => {
+                    self.chain_index.repeated_block.get_or_insert(head);
+                    entry.clear();
+                }
+            }
         }
-        // put all folder offsets of this block into the stack to parse them
-        // next Note, we might still put duplicate blocks on here which results
-        // in extra unnecessary work. This should only occur for a bad archives
-        // though. The only expected duplicates are chain heads, like `..` and
-        // `.` which point back to the parent or self. These we filter out
-        // appropriately below though as they are links to proper chains, not
-        // random blocks within chains.
-        self.offsets_to_process.extend(
-            block
-                .entries()
-                .filter_map(PackEntry::children)
-                .filter(|chain| {
-                    *chain != chain_index && !self.chain_index.chains.contains_key(chain)
-                })
-                .map(|chain @ ChainOffset(co)| (chain, BlockOffset(co))),
-        );
+        if let Some(next) = block.next_block() {
+            match self.owners.entry(next) {
+                Entry::Vacant(slot) => {
+                    slot.insert(chain_index);
+                    self.offsets_to_process.push((chain_index, next));
+                }
+                Entry::Occupied(_) => {
+                    self.chain_index.repeated_block.get_or_insert(next);
+                }
+            }
+        }
         match self.chain_index.chains.entry(chain_index) {
             Entry::Occupied(mut occupied_entry) => {
                 occupied_entry.get_mut().push(block_offset, block)
@@ -114,6 +138,52 @@ impl ChainIndex {
         }
         this.chains.shrink_to_fit();
         Ok(this)
+    }
+
+    fn reaches(&self, from: ChainOffset, target: ChainOffset) -> bool {
+        if from == target {
+            return true;
+        }
+        if !self.chains.contains_key(&from) {
+            return false;
+        }
+        let mut seen = hashbrown::HashSet::with_hasher(FxBuildHasher);
+        let mut pending = vec![from];
+        while let Some(offset) = pending.pop() {
+            if !seen.insert(offset) {
+                continue;
+            }
+            let Some(chain) = self.get(offset) else { continue };
+            for entry in chain.entries() {
+                let Some(child) = entry.children() else { continue };
+                if entry.backlink().is_some() {
+                    continue;
+                }
+                if child == target {
+                    return true;
+                }
+                pending.push(child);
+            }
+        }
+        false
+    }
+
+    /// The first block whose conflicting link was skipped during recovery.
+    /// Backlinks (`.` and `..`) and acyclic aliases are not conflicts.
+    pub fn repeated_block(&self) -> Option<BlockOffset> {
+        self.repeated_block
+    }
+
+    /// Reject a recovered index before verification or mutation.
+    #[cfg(feature = "std")]
+    pub fn check_block_links(&self) -> std::io::Result<()> {
+        if let Some(offset) = self.repeated_block() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Repeated archive block at offset {}", offset.0),
+            ));
+        }
+        Ok(())
     }
 
     pub fn get(&self, chain: ChainOffset) -> Option<&PackBlockChain> {
@@ -888,6 +958,39 @@ mod tests {
 
         // Chain should be inserted
         assert!(index.get(ChainIndex::PK2_ROOT_CHAIN_OFFSET).is_some());
+    }
+
+    #[test]
+    fn parser_keeps_backlinks_and_skips_shared_continuations_after_resume() {
+        let root = ChainIndex::PK2_ROOT_CHAIN_OFFSET;
+        let child = ChainOffset(NonZeroU64::new(5000).unwrap());
+        let next = BlockOffset(NonZeroU64::new(8000).unwrap());
+        let mut index = ChainIndex::default();
+        let mut parser = ChainIndexParser::new(&mut index, vec![(root, BlockOffset(root.0))]);
+        let mut buffer = [0; PackBlock::PK2_FILE_BLOCK_SIZE];
+        let block = make_root_block_with_entries(vec![
+            (2, PackEntry::new_directory("child", child, None)),
+            (3, PackEntry::new_directory("alias", child, None)),
+            (19, PackEntry::new_empty(Some(next))),
+        ]);
+        block.write_to(&mut buffer);
+        assert_eq!(parser.progress(&buffer).unwrap(), 2);
+        assert_eq!(parser.wants_read_at(), Some(next));
+        buffer.fill(0);
+        assert_eq!(parser.progress(&buffer).unwrap(), 1);
+        let remaining = parser.abandon();
+        assert_eq!(index.repeated_block(), None);
+        let mut parser = ChainIndexParser::new(&mut index, remaining);
+        assert_eq!(parser.wants_read_at(), Some(BlockOffset(child.0)));
+        let mut block = make_empty_block();
+        block[0] = PackEntry::new_directory(".", child, None);
+        block[1] = PackEntry::new_directory("..", root, None);
+        block[19].set_next_block(next);
+        block.write_to(&mut buffer);
+        assert_eq!(parser.progress(&buffer).unwrap(), 0);
+        assert_eq!(index.repeated_block(), Some(next));
+        assert_eq!(index.get(child).unwrap().num_entries(), 20);
+        assert_eq!(index.resolve_path_to_block_chain_index_at(root, "alias/./../child"), Ok(child));
     }
 
     #[test]

@@ -43,7 +43,28 @@ pub struct NonEmptyEntry {
     pub modify_time: FILETIME,
 }
 
+/// A directory backlink and its recorded target, before checking the directory graph.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Backlink {
+    /// `.` points to the current directory.
+    Current(ChainOffset),
+    /// `..` points to the parent directory.
+    Parent(ChainOffset),
+}
+
 impl NonEmptyEntry {
+    /// Classify directory backlinks by name, independently of their entry position.
+    pub fn backlink(&self) -> Option<Backlink> {
+        let target = self.directory_children_offset()?;
+        if self.name() == "." {
+            Some(Backlink::Current(target))
+        } else if self.name() == ".." {
+            Some(Backlink::Parent(target))
+        } else {
+            None
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -154,6 +175,11 @@ impl PackEntry {
 
     pub fn clear(&mut self) -> PackEntry {
         mem::replace(self, PackEntry::new_empty(self.next_block))
+    }
+
+    /// Return the backlink kind and target, if this is a `.` or `..` directory.
+    pub fn backlink(&self) -> Option<Backlink> {
+        self.as_non_empty()?.backlink()
     }
 
     pub fn children(&self) -> Option<ChainOffset> {
@@ -312,11 +338,25 @@ mod test {
 
     use crate::BlockOffset;
     use crate::filetime::FILETIME;
-    use crate::format::entry::{DirectoryOrFile, NonEmptyEntry, PackEntry, RawPackFileEntry};
+    use crate::format::entry::{
+        Backlink, DirectoryOrFile, NonEmptyEntry, PackEntry, RawPackFileEntry,
+    };
     use crate::format::{ChainOffset, StreamOffset};
 
     unsafe impl bytemuck::Pod for RawPackFileEntry {}
     unsafe impl bytemuck::Zeroable for RawPackFileEntry {}
+
+    #[test]
+    fn only_dot_directories_are_backlinks() {
+        let offset = NonZeroU64::new(256).unwrap();
+        let chain = ChainOffset(offset);
+        let dir = |name| PackEntry::new_directory(name, chain, None);
+        assert_eq!(dir(".").backlink(), Some(Backlink::Current(chain)));
+        assert_eq!(dir("..").backlink(), Some(Backlink::Parent(chain)));
+        assert_eq!(dir("alias").backlink(), None);
+        assert_eq!(PackEntry::new_file(".", StreamOffset(offset), 0, None).backlink(), None);
+        assert_eq!(PackEntry::default().backlink(), None);
+    }
 
     #[test]
     fn pack_entry_long_name_layout() {

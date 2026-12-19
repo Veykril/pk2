@@ -55,6 +55,10 @@ impl PackBlockChain {
         )
     }
 
+    pub(crate) fn offsets(&self) -> impl Iterator<Item = BlockOffset> + '_ {
+        self.blocks.iter().map(|(offset, _)| *offset)
+    }
+
     /// Returns the number of PackEntries in this chain.
     pub fn num_entries(&self) -> usize {
         self.blocks.len() * PackBlock::PK2_FILE_BLOCK_ENTRY_COUNT
