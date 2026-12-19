@@ -7,7 +7,7 @@ ci:
 
 # Run tests using cargo-nextest
 test *args:
-    cargo nextest run {{args}}
+    cargo nextest run --workspace {{args}}
 
 # Check no_std compatibility
 nostd:
