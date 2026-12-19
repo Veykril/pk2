@@ -1,11 +1,19 @@
 # Changelog
 
-Notable changes to `pk2`, `pk2-sync`, and `pk2-cli` are recorded here.
+Notable changes to `pk2`, `pk2-sync`, `pk2-cli`, and `pk2-mcp` are recorded here.
 
 ## Unreleased
 
 - `pk2` and `pk2-sync`: Repeated block continuations and named directory cycles no longer prevent reading or extracting reachable files. Mutations refuse the recovered index. Normal `.` and `..` links remain usable.
 - `pk2-sync`: Added directory creation, empty-directory deletion and directory timestamp copying. Empty file creation and truncation now persist.
+
+- `pk2-sync`: Failed reads no longer append zeroes to the caller's buffer or leave incomplete file contents cached for a subsequent write.
+
+## pk2-mcp and pk2-cli 0.3.0 (2026-12-19)
+
+- Each platform download includes both `pk2-mcp` and `pk2-cli`. Existing `pk2-cli` archive names are unchanged.
+- Launch `pk2-mcp` over stdio to browse, search and edit PK2 archives through 23 tools. Use `--archive-root` to scope access and `--read-only` to disable writes. Host imports and extractions require `--transfer-root`.
+- Review staged edits with `pk2_diff`, then publish with `pk2_save` or revert with `pk2_discard`. Saving refuses external archive changes.
 
 ## pk2-cli 0.2.0 (2026-12-19)
 
