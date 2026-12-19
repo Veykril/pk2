@@ -30,4 +30,8 @@ camino = "1.1.9"
 expect-test = "1.5.1"
 
 [workspace]
-members = ["crates/pk2-sync", "crates/pk2-ops", "pk2-cli", "pk2-mcp"]
+members = ["crates/pk2-sync", "crates/pk2-ops", "crates/pk2-test-support", "pk2-cli", "pk2-mcp"]
+
+[workspace.dependencies]
+pk2-test-support = { path = "crates/pk2-test-support" }
+proptest = { version = "1.10", default-features = false, features = ["std"] }

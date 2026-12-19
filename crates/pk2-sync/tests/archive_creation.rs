@@ -1,8 +1,32 @@
 //! Tests for archive creation operations.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use pk2_sync::sync::Pk2;
+use pk2_test_support::{config, name, payload};
+use proptest::{prop_assert_eq, proptest};
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn nested_files_survive_reopening(dir in name(), file in name(), data in payload()) {
+        let path = format!("/{dir}/{file}");
+        for key in ["", "test-key"] {
+            let mut archive = Pk2::create_new_in_memory(key).unwrap();
+            {
+                let mut entry = archive.create_file(&path).unwrap();
+                entry.write_all(&data).unwrap();
+                entry.flush().unwrap();
+            }
+            let bytes: Vec<u8> = archive.into();
+            let reopened = Pk2::open_in(Cursor::new(bytes), key).unwrap();
+            let entry = reopened.open_file(&path).unwrap();
+            prop_assert_eq!(entry.name(), file.as_str());
+            prop_assert_eq!(reopened.read(path.to_ascii_uppercase()).unwrap(), data.as_slice());
+        }
+    }
+}
 
 #[test]
 fn create_new_in_memory_with_key() {
