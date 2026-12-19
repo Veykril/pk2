@@ -4,6 +4,11 @@ Notable changes to `pk2`, `pk2-sync`, and `pk2_mate` are recorded here.
 
 ## Unreleased
 
+- `pk2` and `pk2-sync`: Repeated block continuations and named directory cycles no longer prevent reading or extracting reachable files. `pk2_mate verify` reports the conflict, and mutations and repacking refuse the recovered index. Normal `.` and `..` links remain usable.
+
+- **Breaking:** `pk2_mate` now uses `ARCHIVE COMMAND`. Replace `pack` with `create`, `list` with `ls` or `tree`, and `patch` with `import SOURCE DEST`. `repack` replaces the original unless given `--output`. See the README for search, editing, batch and JSON examples.
+- `pk2-sync`: Added directory creation, empty-directory deletion and directory timestamp copying. Empty file creation and truncation now persist.
+
 ## pk2 0.4.0, pk2-sync 0.2.0, pk2_mate 0.1.0 (2026-11-28)
 
 ### Added

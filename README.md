@@ -10,12 +10,85 @@ By default the crate pulls in [encoding_rs](https://crates.io/crates/encoding_rs
 
 ## pk2_mate
 
-The [pk2_mate](./pk2_mate) binary contains 3 simplistic tools for working with pk2 archives.
-- extract - extracts all files of a pk2 archive
-- pack - packs all files of a directory into a new pk2 archive
-- repack - repacks a pk2 archive into a new one(this gets rid of possible fragmentation)
+Build with `cargo build -p pk2_mate`. Use `pk2_mate ARCHIVE COMMAND --help`
+for command options. Host paths use the local filesystem; archive paths start
+with `/` and use `/` separators. `--key` overrides `PK2_KEY` (default `169841`).
 
-For usage extraction of a particular tool run `pk2_mate 'tool' -h`(or `cargo run -p pk2_mate -- 'tool' -h` via cargo) with 'tool' replaced by the name of the tool. If no pk2 key is specified the tools will use the international silkroad online blowfish key(169841) by default.
+```sh
+pk2_mate Media.pk2 info
+pk2_mate Media.pk2 ls / --json
+pk2_mate Media.pk2 tree /server_dep --depth 2
+pk2_mate Media.pk2 stat /a.txt /b.txt
+pk2_mate Media.pk2 du /server_dep
+pk2_mate Media.pk2 glob '**/*.txt' --limit 50
+pk2_mate Media.pk2 grep 'ITEM_CH_SWORD' -F -g '**/*.txt' -C 2 --jsonl
+pk2_mate Media.pk2 read /a.txt --lines 10:30 --encoding utf-16le
+pk2_mate Data.pk2 hex /asset.bsr --length 128
+pk2_mate Data.pk2 cat /asset.bsr --offset 32 --length 64 > header.bin
+pk2_mate Data.pk2 extract /asset.bsr --to work/
+```
+
+`read` numbers lines from 1, inclusive; `--tail N` selects the last N.
+`cat` writes bytes to stdout in plain mode. `--json` returns an object with
+`records` and `truncated`; `--jsonl` streams records followed by a
+`{"truncated":true}` marker only when needed. `--limit` limits records, not
+changes. Diagnostics go to stderr. Exit codes: 0 success, 1 operation error,
+2 command-line syntax error.
+
+### Changes
+
+```sh
+pk2_mate New.pk2 create assets/
+pk2_mate New.pk2 import local.txt /sub/config.txt
+pk2_mate New.pk2 write /data.bin < data.bin
+pk2_mate New.pk2 edit /sub/config.txt --old Enabled=0 --new Enabled=1 --dry-run
+pk2_mate New.pk2 cp /sub /copy
+pk2_mate New.pk2 mv /copy /renamed
+pk2_mate New.pk2 rm /data.bin --backup
+pk2_mate New.pk2 repack --output compact.pk2
+pk2_mate New.pk2 verify
+pk2_mate New.pk2 diff compact.pk2
+```
+
+`import` uses an exact destination; directory contents merge there. `edit`
+requires exactly one literal match unless `--all` is supplied. `cp` and `mv`
+require a new destination. **`rm` removes directories recursively.**
+
+By default, changes are staged beside the destination, checked and published
+by replacement. Allow space for a second archive. `--dry-run` stages but
+discards the result. `--output FILE` creates a new archive instead of
+replacing the original. `--backup` saves `ARCHIVE.bak` first. Existing
+outputs and backups are never overwritten. `--in-place` skips staging for
+file mutations **without rollback**, even for a failed `apply`. Repack keeps
+the encryption setting unless `--output-key` is supplied.
+
+### Multiple operations, one process
+
+`pk2_mate Media.pk2 batch` reads one JSON request per stdin line and flushes
+one JSON response per line. It opens the index once, supports inspection and
+text commands, and exits at EOF. A failed request returns `{"error":"..."}` and
+doesn't stop subsequent requests. Callers must check each response.
+
+```jsonl
+{"op":"stat","path":"/config.txt"}
+{"op":"read","path":"/config.txt","lines":[1,20]}
+{"op":"glob","pattern":"**/*.bsr","limit":10}
+{"op":"grep","pattern":"SWORD","glob":"**/*.txt"}
+```
+
+`pk2_mate Media.pk2 apply changes.json` applies a JSON array in order on one
+staged archive. Use `-` for stdin. Host paths are relative to the working directory.
+
+```json
+[
+  {"op":"import","source":"local.txt","path":"/config.txt"},
+  {"op":"edit","path":"/config.txt","old":"Enabled=0","new":"Enabled=1"},
+  {"op":"write","path":"/note.txt","content":"updated\n"},
+  {"op":"cp","source":"/note.txt","dest":"/copy.txt"},
+  {"op":"mv","source":"/copy.txt","dest":"/extra.txt"},
+  {"op":"rm","paths":["/extra.txt","/note.txt"]}
+]
+```
 
 ## License
 

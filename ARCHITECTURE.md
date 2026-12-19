@@ -19,7 +19,7 @@ pk2/
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                        pk2_mate                             │
-│              (CLI tools: extract, pack, repack, list)       │
+│            (archive filesystem and batch commands)          │
 └─────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -189,32 +189,10 @@ The `io` module provides low-level operations:
 
 ## CLI Tools (`pk2_mate`)
 
-A command-line utility providing four subcommands:
-
-### Commands
-
-| Command   | Description                                         |
-|-----------|-----------------------------------------------------|
-| `extract` | Extract all files from a PK2 archive to a directory |
-| `pack`    | Pack a directory into a new PK2 archive             |
-| `repack`  | Repack an archive to remove fragmentation           |
-| `list`    | List contents of a PK2 archive                      |
-
-### Usage Examples
-
-```bash
-# Extract archive
-pk2_mate extract -a game.pk2 -o output_dir -k 169841
-
-# Pack directory
-pk2_mate pack -d my_files/ -a output.pk2 -k 169841
-
-# Repack archive (defragment)
-pk2_mate repack -a game.pk2 -o game_repacked.pk2
-
-# List contents
-pk2_mate list -a game.pk2
-```
+`pk2_mate ARCHIVE COMMAND` provides inspection, search, extraction, modification
+and archive management. `batch` shares one read-only index across JSON Lines
+requests. `apply` runs an ordered array of mutations on one working archive.
+See the [README](README.md#pk2_mate) for usage and write policies.
 
 ---
 
