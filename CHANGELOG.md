@@ -1,13 +1,18 @@
 # Changelog
 
-Notable changes to `pk2`, `pk2-sync`, and `pk2_mate` are recorded here.
+Notable changes to `pk2`, `pk2-sync`, and `pk2-cli` are recorded here.
 
 ## Unreleased
 
-- `pk2` and `pk2-sync`: Repeated block continuations and named directory cycles no longer prevent reading or extracting reachable files. `pk2_mate verify` reports the conflict, and mutations and repacking refuse the recovered index. Normal `.` and `..` links remain usable.
-
-- **Breaking:** `pk2_mate` now uses `ARCHIVE COMMAND`. Replace `pack` with `create`, `list` with `ls` or `tree`, and `patch` with `import SOURCE DEST`. `repack` replaces the original unless given `--output`. See the README for search, editing, batch and JSON examples.
+- `pk2` and `pk2-sync`: Repeated block continuations and named directory cycles no longer prevent reading or extracting reachable files. Mutations refuse the recovered index. Normal `.` and `..` links remain usable.
 - `pk2-sync`: Added directory creation, empty-directory deletion and directory timestamp copying. Empty file creation and truncation now persist.
+
+## pk2-cli 0.2.0 (2026-12-19)
+
+- **Breaking:** Renamed the package and executable from `pk2_mate` to `pk2-cli`. Use `pk2-cli ARCHIVE COMMAND`. Replace `pack` with `create`, `list` with `ls` or `tree`, and `patch` with `import SOURCE DEST`.
+- Search and inspect archive entries with `glob`, `grep`, `read`, `cat` and `hex`. Use `--json`, `--jsonl` or `batch` for automation.
+- Preview changes with `--dry-run`, stage several mutations together with `apply`, or save a separate archive with `--output`. **`repack` now replaces the original unless given `--output`.**
+- `verify` reports conflicting links. Reachable files can still be extracted, but modifications and repacking refuse damaged indexes.
 
 ## pk2 0.4.0, pk2-sync 0.2.0, pk2_mate 0.1.0 (2026-11-28)
 

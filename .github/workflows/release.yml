@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Create Release
-        run: gh release view "$TAG_NAME" || gh release create "$TAG_NAME" --draft --generate-notes
+        run: gh release view "$TAG_NAME" || gh release create "$TAG_NAME" --verify-tag --draft --generate-notes
 
   upload-assets:
     name: ${{ matrix.target }}
@@ -55,6 +55,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG_NAME }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -62,8 +64,8 @@ jobs:
       - name: Upload binary
         uses: taiki-e/upload-rust-binary-action@v1
         with:
-          bin: pk2_mate
-          package: pk2_mate
+          bin: pk2-cli
+          package: pk2-cli
           target: ${{ matrix.target }}
           build-tool: ${{ contains(matrix.target, 'aarch64-unknown-linux') && 'cross' || 'cargo' }}
           token: ${{ secrets.GITHUB_TOKEN }}

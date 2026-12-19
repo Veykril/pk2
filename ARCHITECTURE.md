@@ -11,14 +11,14 @@ pk2/
 ├── src/                    # Core pk2 library (no_std compatible)
 ├── crates/
 │   └── pk2-sync/          # Higher-level synchronous I/O wrapper
-└── pk2_mate/              # CLI tools for working with pk2 archives
+└── pk2-cli/              # CLI tools for working with pk2 archives
 ```
 
 ## Package Hierarchy
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                        pk2_mate                             │
+│                        pk2-cli                             │
 │            (archive filesystem and batch commands)          │
 └─────────────────────────────────────────────────────────────┘
                               │
@@ -187,12 +187,12 @@ The `io` module provides low-level operations:
 
 ---
 
-## CLI Tools (`pk2_mate`)
+## CLI Tools (`pk2-cli`)
 
-`pk2_mate ARCHIVE COMMAND` provides inspection, search, extraction, modification
+`pk2-cli ARCHIVE COMMAND` provides inspection, search, extraction, modification
 and archive management. `batch` shares one read-only index across JSON Lines
 requests. `apply` runs an ordered array of mutations on one working archive.
-See the [README](README.md#pk2_mate) for usage and write policies.
+See the [README](README.md#pk2-cli) for usage and write policies.
 
 ---
 

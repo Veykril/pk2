@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn command(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pk2_mate"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pk2-cli"));
     cmd.current_dir(root).env("PK2_KEY", "test-key").arg("a.pk2");
     cmd
 }
@@ -126,7 +126,8 @@ fn verify_rejects_repeated_blocks_and_out_of_bounds_files() {
     let error = run(root, &["verify"], &[], false);
     assert!(String::from_utf8_lossy(&error.stderr).contains("Repeated archive block"));
     bytes[last..last + 8].fill(0);
-    let entry = bytes[256..256 + 2560].chunks_exact_mut(128).find(|e| e[0] == 2).unwrap();
+    let (entries, _) = bytes[256..256 + 2560].as_chunks_mut::<128>();
+    let entry = entries.iter_mut().find(|e| e[0] == 2).unwrap();
     entry[114..118].copy_from_slice(&u32::MAX.to_le_bytes());
     fs::write(path, bytes).unwrap();
     run(root, &["verify"], &[], false);
