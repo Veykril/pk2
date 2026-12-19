@@ -1,17 +1,21 @@
-# pk2
+# PK2 tools for Silkroad Online
 
+[![Release](https://img.shields.io/github/v/release/Veykril/pk2)](https://github.com/Veykril/pk2/releases/latest)
+[![CI](https://github.com/Veykril/pk2/actions/workflows/ci.yml/badge.svg)](https://github.com/Veykril/pk2/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/pk2.svg)](https://crates.io/crates/pk2)
 [![Docs.rs](https://docs.rs/pk2/badge.svg)](https://docs.rs/pk2)
-![CI](https://github.com/veykril/pk2/workflows/CI/badge.svg)
 
-A rust crate for reading and writing Silkroad Online's pk2 format.
+Browse, search, and edit Silkroad Online `.pk2` archives without unpacking the
+whole archive. Use the [CLI](#pk2-cli) from a terminal, connect an AI agent
+through the [MCP server](#pk2-mcp), or build your own tools with the
+[Rust libraries](#rust-libraries).
 
-By default the crate pulls in [encoding_rs](https://crates.io/crates/encoding_rs) to properly work with the original pk2 files, since those use the [EUC-KR](https://en.wikipedia.org/wiki/Extended_Unix_Code#EUC-KR) encoding for file names. This dependency is feature gated behind the `euc-kr` feature.
+**[Download the latest release](https://github.com/Veykril/pk2/releases/latest)**
+for Windows, Linux, or macOS on x86-64 or ARM64. Each `pk2-cli-*` download
+contains **both `pk2-cli` and `pk2-mcp`**. Extract the archive and put the
+executables on your `PATH`, or use their full paths.
 
 ## pk2-cli
-
-Download the [latest release](https://github.com/Veykril/pk2/releases/latest)
-for Windows, Linux or macOS (x86-64 and ARM64).
 
 Build with `cargo build -p pk2-cli`. Use `pk2-cli ARCHIVE COMMAND --help`
 for command options. Host paths use the local filesystem; archive paths start
@@ -95,21 +99,31 @@ staged archive. Use `-` for stdin. Host paths are relative to the working direct
 
 ## pk2-mcp
 
-The [release archives](https://github.com/Veykril/pk2/releases/latest) include
-`pk2-mcp` alongside `pk2-cli`. To build the server from source, use
-`cargo build -p pk2-mcp`. Configure your MCP client to launch the executable
-as a stdio server. For example, in clients that use an `mcpServers` object:
+`pk2-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/)
+server with 23 tools. It keeps archives open between calls so an agent can
+search files, inspect binary data, and review changes before saving.
+
+Use the downloaded executable or build it with `cargo build -p pk2-mcp`.
+Configure your MCP client to launch it over stdio. This example starts in
+read-only mode. Replace both paths with local paths:
 
 ```json
 {
   "mcpServers": {
     "pk2": {
       "command": "/path/to/pk2-mcp",
-      "args": ["--archive-root", "/data/archives", "--transfer-root", "/data/work"]
+      "args": ["--archive-root", "/data/archives", "--read-only"]
     }
   }
 }
 ```
+
+Try asking your agent: *Open `/data/archives/Media.pk2` as `media`, find
+`itemdata*.txt` files, and show the first five matches for `ITEM_CH_SWORD`.*
+
+Remove `--read-only` to allow edits. The first edit creates a working copy
+beside the original, so allow space for a second archive. To exchange files
+with the host, also add `"--transfer-root", "/data/work"` to `args`.
 
 Host paths, including relative roots and paths passed to tools, are resolved
 relative to the **server process's working directory**, not an archive root.
@@ -161,6 +175,18 @@ default to 100 records, with a maximum of 500 and a 64 KiB response budget.
 If the response includes `next_skip`, use it as `skip` with the same query
 to continue. Failed calls are marked with MCP `isError`.
 
+## Rust libraries
+
+- [`pk2-sync`](https://docs.rs/pk2-sync/) provides synchronous file and directory
+  operations for archives on disk or in memory.
+- [`pk2`](https://docs.rs/pk2/) provides the underlying format parser and writer.
+  It supports `no_std` with `alloc`. The default `euc-kr` feature uses
+  [`encoding_rs`](https://crates.io/crates/encoding_rs) for the EUC-KR filenames
+  found in original game archives.
+
+See the [architecture and testing guide](ARCHITECTURE.md) and
+[changelog](CHANGELOG.md).
+
 ## License
 
-Licensed under the MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+[MIT](LICENSE)
