@@ -133,7 +133,8 @@ proptest! {
     ) {
         let mut block = PackBlock::default();
         let mut wire = [0; 2560];
-        for (slot, (tag, record)) in tags.into_iter().zip(wire.chunks_exact_mut(128)).enumerate() {
+        let (records, _) = wire.as_chunks_mut::<128>();
+        for (slot, (tag, record)) in tags.into_iter().zip(records).enumerate() {
             let position = nonzero(first + slot as u64);
             let link = match slot {
                 0 => first,
@@ -166,7 +167,7 @@ proptest! {
 
         let mut written = [0xa5; 2560];
         block.write_to(&mut written);
-        for (written, expected) in written.chunks_exact(128).zip(wire.chunks_exact(128)) {
+        for (written, expected) in written.as_chunks::<128>().0.iter().zip(wire.as_chunks::<128>().0) {
             prop_assert_eq!(written[0], expected[0]);
             let start = if expected[0] == 0 { 106 } else { 1 };
             prop_assert_eq!(&written[start..], &expected[start..]);
