@@ -4,37 +4,21 @@ This document describes the high-level architecture of the `pk2` Rust crate, a l
 
 ## Overview
 
-The project is organized as a Cargo workspace consisting of three packages:
+The Cargo workspace has five packages. The two binaries share archive
+operations instead of invoking one another:
 
 ```
-pk2/
-├── src/                    # Core pk2 library (no_std compatible)
-├── crates/
-│   └── pk2-sync/          # Higher-level synchronous I/O wrapper
-└── pk2-cli/              # CLI tools for working with pk2 archives
-```
-
-## Package Hierarchy
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        pk2-cli                             │
-│            (archive filesystem and batch commands)          │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                        pk2-sync                             │
-│       (Synchronous file I/O, std::fs::File support)         │
-│         Pk2, File, FileMut, Directory, DirEntry             │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                          pk2                                │
-│      (Core format parsing, no_std compatible primitives)    │
-│   Blowfish, PackHeader, PackBlock, PackEntry, ChainIndex    │
-└─────────────────────────────────────────────────────────────┘
+pk2-cli            pk2-mcp
+(command line)     (stdio MCP server)
+       \            /
+        v          v
+           pk2-ops   (archive operations, records, transactions)
+              |
+              v
+           pk2-sync  (synchronous archive I/O)
+              |
+              v
+           pk2       (core format primitives, no_std compatible)
 ```
 
 ---
@@ -187,12 +171,36 @@ The `io` module provides low-level operations:
 
 ---
 
+## Archive Operations (`pk2-ops`)
+
+The shared operations layer implements archive inspection, text search,
+transfers and mutations. It provides structured records for callers to
+present as terminal, JSON Lines or paged MCP output. Archive paths and
+operation arguments have the same meaning in both front ends; each front
+end supplies its own host path and write policy.
+
 ## CLI Tools (`pk2-cli`)
 
 `pk2-cli ARCHIVE COMMAND` provides inspection, search, extraction, modification
 and archive management. `batch` shares one read-only index across JSON Lines
 requests. `apply` runs an ordered array of mutations on one working archive.
 See the [README](README.md#pk2-cli) for usage and write policies.
+
+## MCP Server (`pk2-mcp`)
+
+The stdio server dispatches MCP tool calls to named archive sessions. It
+enforces read-only mode and checks host paths against the configured archive
+and transfer roots, resolving relative host paths against its working
+directory. It returns bounded pages of structured records as JSON text and
+marks failed calls as MCP tool errors.
+
+Each session owns its original archive path and key. Mutations work on a
+temporary copy beside the original; further reads use that copy. `pk2_save`
+validates and publishes the working copy. A failed mutation is not rolled back
+by itself: `pk2_discard` drops all staged changes and returns to the original.
+`pk2_close` rejects a session that still has unsaved changes. Extraction writes
+directly to the host filesystem, outside the archive transaction. See the
+[README](README.md#pk2-mcp) for tool arguments and server configuration.
 
 ---
 

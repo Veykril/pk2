@@ -1,31 +1,14 @@
 mod batch;
-mod inspect;
-mod modify;
-mod output;
-mod path;
-mod text;
-mod transaction;
-mod transfer;
 
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use pk2::header::PackHeader;
-use pk2_sync::ReadOnly;
-use pk2_sync::sync::{Pk2 as Writable, readonly::Pk2 as Archive};
-use serde::{Deserialize, Deserializer};
-
-use crate::inspect::Inspect;
-use crate::modify::Modify;
-use crate::output::{Format, Output};
-use crate::path::PathArg;
-use crate::text::Text;
-use crate::transaction::{Change, Policy};
-use crate::transfer::Transfer;
+use pk2_ops::{Change, Inspect, Modify, OpenArchive, Output, Policy, Text, Transfer};
+use pk2_sync::sync::readonly::Pk2 as Archive;
+use serde_json::json;
 
 #[derive(Parser)]
 #[command(version, about = "Inspect and modify a PK2 archive. Archive paths start with /.")]
@@ -80,60 +63,42 @@ enum Command {
     Batch,
 }
 
-struct OpenArchive {
-    archive: Archive,
-    encrypted: bool,
-    size: u64,
-}
-
-impl OpenArchive {
-    fn open(path: &Path, key: &str) -> Result<Self> {
-        Self::from_file(File::open(path)?, key)
+fn finish(mut out: Output, json: bool, jsonl: bool) -> Result<()> {
+    out.flush()?;
+    let response = out.response();
+    if json {
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &response)?;
+        writeln!(stdout)?;
+        stdout.flush()?;
+    } else if response.truncated {
+        if jsonl {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{}", json!({"truncated": true}))?;
+            stdout.flush()?;
+        } else {
+            eprintln!("output truncated");
+        }
     }
-
-    fn from_file(mut file: File, key: &str) -> Result<Self> {
-        let size = file.metadata()?.len();
-        let mut header = [0; PackHeader::PACK_HEADER_LEN];
-        file.read_exact(&mut header)?;
-        let encrypted = PackHeader::parse(&header).encrypted;
-        let archive = Archive::open_in(ReadOnly(file), key)?;
-        Ok(Self { archive, encrypted, size })
-    }
-}
-
-fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Items<T> {
-        One(T),
-        Many(Vec<T>),
-    }
-    match Items::deserialize(deserializer)? {
-        Items::One(item) => Ok(vec![item]),
-        Items::Many(items) => Ok(items),
-    }
+    Ok(())
 }
 
 fn run(cli: Cli) -> Result<()> {
     let Cli { archive, key, json, jsonl, limit, policy, command } = cli;
-    let format = if json {
-        Format::Json
+    let mut out = if json {
+        Output::records(limit)
     } else if jsonl {
-        Format::JsonLines
+        Output::json_lines(io::stdout().lock(), limit)
     } else {
-        Format::Text
+        Output::text(io::stdout().lock(), limit)
     };
-    let mut out = Output::new(format, limit);
     let change = match command {
         Command::Create { directory } => Change::Create(directory),
         Command::Repack { output_key } => Change::Repack(output_key),
         Command::Modify(op) => Change::Modify(vec![op]),
         Command::Apply { manifest } => Change::Modify(batch::manifest(&manifest)?),
         Command::Batch => {
+            drop(out);
             policy.read_only()?;
             ensure!(!json, "batch always uses JSON Lines");
             return batch::run(&OpenArchive::open(&archive, &key)?, limit);
@@ -142,21 +107,21 @@ fn run(cli: Cli) -> Result<()> {
             policy.read_only()?;
             let opened = OpenArchive::open(&archive, &key)?;
             op.run(&opened.archive, &mut out, opened.encrypted, opened.size)?;
-            return out.finish();
+            return finish(out, json, jsonl);
         }
         Command::Text(op) => {
             policy.read_only()?;
             op.run(&Archive::open_readonly(archive, key)?, &mut out)?;
-            return out.finish();
+            return finish(out, json, jsonl);
         }
         Command::Transfer(op) => {
             policy.read_only()?;
             op.run(&Archive::open_readonly(archive, &key)?, &mut out, &key)?;
-            return out.finish();
+            return finish(out, json, jsonl);
         }
     };
-    policy.execute(&archive, &key, change, &mut out)?;
-    out.finish()
+    policy.execute(&archive, &key, change, &mut out, &mut io::stdin().lock())?;
+    finish(out, json, jsonl)
 }
 
 fn main() -> ExitCode {

@@ -5,9 +5,10 @@ use anyhow::{Result, ensure};
 use encoding_rs::EUC_KR;
 use serde::Deserialize;
 
+/// An absolute, validated archive path, using `/` as the separator.
 #[derive(Clone, Debug, Deserialize, serde::Serialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(try_from = "String")]
-pub(crate) struct PathArg(String);
+pub struct PathArg(String);
 
 impl Default for PathArg {
     fn default() -> Self {

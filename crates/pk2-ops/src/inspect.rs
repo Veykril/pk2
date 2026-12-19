@@ -16,7 +16,7 @@ use crate::{Archive, Output, PathArg};
 /// Inspect archive contents without extracting files.
 #[derive(Debug, clap::Subcommand, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) enum Inspect {
+pub enum Inspect {
     /// Show encryption, archive size, entry counts and total file bytes.
     Info {},
     /// List immediate children of an archive directory.
@@ -58,7 +58,7 @@ pub(crate) enum Inspect {
 
 impl Inspect {
     /// Execute an inspection against the already-open archive.
-    pub(crate) fn run(
+    pub fn run(
         &self,
         archive: &Archive,
         out: &mut Output,
@@ -84,13 +84,13 @@ impl Inspect {
                 })?;
                 if matches!(self, Self::Info {}) {
                     out.emit(
-                        json!({"encrypted": encrypted, "archive_size": archive_size,
+                        || json!({"encrypted": encrypted, "archive_size": archive_size,
                             "files": files, "directories": directories, "size": size}),
                         format_args!("encrypted: {encrypted}\narchive bytes: {archive_size}\nfiles: {files}\ndirectories: {directories}\nfile bytes: {size}"),
                     )
                 } else {
                     out.emit(
-                        json!({"path": path, "size": size, "files": files, "directories": directories}),
+                        || json!({"path": path, "size": size, "files": files, "directories": directories}),
                         format_args!("{size}\t{path}"),
                     )
                 }
@@ -151,7 +151,7 @@ impl Inspect {
                     }
                 }
                 out.emit(
-                    json!({"verified": true, "files": files}),
+                    || json!({"verified": true, "files": files}),
                     format_args!("verified {files} files"),
                 )
             }
@@ -202,7 +202,7 @@ fn emit_entry(
     }
     let suffix = if entry.is_directory() && path.as_ref() != "/" { "/" } else { "" };
     if !out.structured() && !matches!(command, Inspect::Stat { .. }) {
-        out.emit(serde_json::Value::Null, format_args!("{path}{suffix}"))?;
+        out.emit(|| serde_json::Value::Null, format_args!("{path}{suffix}"))?;
         return Ok(true);
     }
     let kind = if entry.is_directory() { "directory" } else { "file" };
@@ -211,7 +211,7 @@ fn emit_entry(
     let modified = timestamp(entry.modify_time);
     if out.structured() {
         out.emit(
-            json!({"path": path, "type": kind, "size": size, "created": created, "modified": modified}),
+            || json!({"path": path, "type": kind, "size": size, "created": created, "modified": modified}),
             path,
         )?;
     } else {
@@ -219,11 +219,11 @@ fn emit_entry(
         let modified = modified.as_deref().unwrap_or("-");
         let size = size.map_or_else(|| "-".into(), |size| size.to_string());
         out.emit(
-            serde_json::Value::Null,
+            || serde_json::Value::Null,
             format_args!("{path}\t{kind}\t{size}\tcreated={created}\tmodified={modified}"),
         )?;
     }
-    Ok(true)
+    Ok(!out.truncated())
 }
 
 const ROOT: ChainOffset = ChainIndex::PK2_ROOT_CHAIN_OFFSET;

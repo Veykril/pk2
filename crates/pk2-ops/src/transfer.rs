@@ -15,7 +15,7 @@ use crate::{Archive, Output, PathArg, Writable};
 /// Operations that copy or compare archive contents.
 #[derive(Debug, Subcommand, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) enum Transfer {
+pub enum Transfer {
     /// Extract one file by name, one directory's contents, or multiple entries by full path.
     Extract {
         #[arg(required = true)]
@@ -43,7 +43,7 @@ pub(crate) enum Transfer {
 
 impl Transfer {
     /// Execute against the current read-only archive.
-    pub(crate) fn run(&self, archive: &Archive, out: &mut Output, key: &str) -> Result<()> {
+    pub fn run(&self, archive: &Archive, out: &mut Output, key: &str) -> Result<()> {
         match self {
             Self::Extract { paths, to, depth, write_time } => {
                 ensure!(!paths.is_empty(), "extract requires at least one path");
@@ -214,8 +214,8 @@ fn extract_file(
         temp.as_file().set_modified(time)?;
     }
     temp.persist_noclobber(dest).with_context(|| format!("creating {}", dest.display()))?;
-    out.emit(
-        json!({"path":path,"to":dest.to_string_lossy(),"size":file.size()}),
+    out.emit_change(
+        || json!({"path":path,"to":dest.to_string_lossy(),"size":file.size()}),
         format_args!("{path}\t{}", dest.display()),
     )
 }
@@ -265,7 +265,7 @@ fn entry_type(entry: DirEntry<'_>) -> &'static str {
     }
 }
 
-fn diff(archive: &Archive, other: &Archive, out: &mut Output) -> Result<()> {
+pub(crate) fn diff(archive: &Archive, other: &Archive, out: &mut Output) -> Result<()> {
     let mut before = BTreeMap::new();
     for item in descendants(PathArg::default(), archive.open_root_dir(), None) {
         let (path, entry) = item?;
@@ -290,16 +290,19 @@ fn diff(archive: &Archive, other: &Archive, out: &mut Output) -> Result<()> {
             return Ok(());
         }
         out.emit(
-            json!({"path":path,"change":change,"before":prior.map(entry_type),"after":entry_type(entry)}),
+            || json!({"path":path,"change":change,"before":prior.map(entry_type),"after":entry_type(entry)}),
             format_args!("{change}\t{path}"),
         )?;
+        if out.truncated() {
+            return Ok(());
+        }
     }
     for (path, entry) in before {
         if out.full() {
             break;
         }
         out.emit(
-            json!({"path":path,"change":"removed","before":entry_type(entry),"after":null}),
+            || json!({"path":path,"change":"removed","before":entry_type(entry),"after":null}),
             format_args!("removed\t{path}"),
         )?;
     }

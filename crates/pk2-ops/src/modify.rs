@@ -14,7 +14,7 @@ use crate::{Output, PathArg, Writable, text};
 /// Changes to an open archive, shared by standalone commands and manifests.
 #[derive(Debug, clap::Subcommand, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) enum Modify {
+pub enum Modify {
     /// Create or replace a file with exact bytes from stdin (JSON: UTF-8 content).
     Write {
         path: PathArg,
@@ -61,43 +61,50 @@ fn required_content<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String
 
 impl Modify {
     /// Whether this operation needs exclusive access to stdin.
-    pub(crate) fn needs_stdin(&self) -> bool {
+    pub fn needs_stdin(&self) -> bool {
         matches!(self, Self::Write { path: _, content: None })
     }
 
     /// Apply a change, including to a disposable archive during previews.
-    pub(crate) fn run(
+    ///
+    /// `Write` requires inline content when run directly.
+    pub fn run(&self, archive: &mut Writable, out: &mut Output, dry_run: bool) -> Result<()> {
+        self.run_with_input(archive, out, dry_run, None)
+    }
+
+    pub(crate) fn run_with_input(
         &self,
         archive: &mut Writable,
         out: &mut Output,
         dry_run: bool,
+        input: Option<&mut dyn Read>,
     ) -> Result<()> {
         match self {
             Self::Write { path, content } => {
                 let size = match content {
                     Some(content) => write_file(archive, path, content.as_bytes()),
-                    None => write_file(archive, path, io::stdin().lock()),
+                    None => write_file(archive, path, input.context("write requires content")?),
                 }?;
-                out.emit(
-                    json!({"op":"write", "path":path, "size":size}),
+                out.emit_change(
+                    || json!({"op":"write", "path":path, "size":size}),
                     format_args!("write {path} ({size} bytes)"),
                 )
             }
             Self::Edit { path, old, new, all, encoding } => {
                 let (bytes, diff) = {
                     let bytes = archive.read(path).with_context(|| format!("reading {path}"))?;
-                    text::replace(&bytes, encoding.as_deref(), old, new, *all)
+                    text::replace(&bytes, encoding.as_deref(), old, new, *all, dry_run)
                         .with_context(|| format!("editing {path}"))?
                 };
                 let size = write_file(archive, path, &bytes[..])?;
-                if dry_run {
-                    return out.emit(
-                        json!({"op":"edit", "path":path, "size":size, "diff":diff}),
+                if let Some(diff) = diff {
+                    return out.emit_change(
+                        || json!({"op":"edit", "path":path, "size":size, "diff":diff}),
                         format_args!("edit {path}\n{}", diff.trim_end_matches('\n')),
                     );
                 }
-                out.emit(
-                    json!({"op":"edit", "path":path, "size":size}),
+                out.emit_change(
+                    || json!({"op":"edit", "path":path, "size":size}),
                     format_args!("edit {path} ({size} bytes)"),
                 )
             }
@@ -106,7 +113,7 @@ impl Modify {
                 for path in paths {
                     let entries = tree(archive, path)?;
                     remove(archive, &entries)?;
-                    out.emit(json!({"op":"rm", "path":path}), format_args!("rm {path}"))?;
+                    out.emit_change(|| json!({"op":"rm", "path":path}), format_args!("rm {path}"))?;
                 }
                 Ok(())
             }
@@ -119,8 +126,8 @@ impl Modify {
                 } else {
                     "cp"
                 };
-                out.emit(
-                    json!({"op":op, "source":source, "dest":dest}),
+                out.emit_change(
+                    || json!({"op":op, "source":source, "dest":dest}),
                     format_args!("{op} {source} -> {dest}"),
                 )
             }
@@ -257,8 +264,8 @@ pub(crate) fn import(
             let file =
                 fs::File::open(&host).with_context(|| format!("opening {}", host.display()))?;
             let size = write_file(archive, &path, file)?;
-            out.emit(
-                json!({"op":"import", "source":host.to_string_lossy(), "path":path, "type":"file", "size":size}),
+            out.emit_change(
+                || json!({"op":"import", "source":host.to_string_lossy(), "path":path, "type":"file", "size":size}),
                 format_args!("import {} -> {path} ({size} bytes)", host.display()),
             )?;
             continue;
@@ -279,8 +286,8 @@ pub(crate) fn import(
         if archive.open_directory(&path).is_err() {
             archive.create_dir(&path).with_context(|| format!("creating {path}"))?;
         }
-        out.emit(
-            json!({"op":"import", "source":host.to_string_lossy(), "path":path, "type":"directory"}),
+        out.emit_change(
+            || json!({"op":"import", "source":host.to_string_lossy(), "path":path, "type":"directory"}),
             format_args!("import {} -> {path}", host.display()),
         )?;
     }

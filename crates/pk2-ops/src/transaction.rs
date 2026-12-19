@@ -11,10 +11,11 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use crate::modify::{self, Modify};
-use crate::{Archive, OpenArchive, Output, PathArg, Writable, inspect, transfer};
+use crate::{OpenArchive, Output, PathArg, Writable, inspect, transfer};
 
+/// Publication options for a one-shot archive change.
 #[derive(Args)]
-pub(crate) struct Policy {
+pub struct Policy {
     /// Preview changes on a temporary copy without publishing it.
     #[arg(long, global = true, conflicts_with = "in_place")]
     dry_run: bool,
@@ -29,13 +30,17 @@ pub(crate) struct Policy {
     backup: bool,
 }
 
-pub(crate) enum Change {
+/// An archive transaction requested by a standalone command.
+pub enum Change {
+    /// Create an archive from a host directory.
     Create(PathBuf),
+    /// Repack the archive, optionally with a different key.
     Repack(Option<String>),
+    /// Apply changes in order.
     Modify(Vec<Modify>),
 }
 
-fn sibling(dest: &Path) -> Result<NamedTempFile> {
+pub(crate) fn sibling(dest: &Path) -> Result<NamedTempFile> {
     let parent = dest.parent().context("missing archive filename")?;
     Ok(NamedTempFile::new_in(parent)?)
 }
@@ -52,22 +57,45 @@ fn backup(path: &Path, source: &mut File) -> Result<()> {
     Ok(())
 }
 
-fn modify(file: &File, key: &str, ops: &[Modify], out: &mut Output, dry: bool) -> Result<()> {
+pub(crate) fn modify(
+    file: &File,
+    key: &str,
+    ops: &[Modify],
+    out: &mut Output,
+    dry: bool,
+) -> Result<()> {
+    modify_with_input(file, key, ops, out, dry, None)
+}
+
+fn modify_with_input(
+    file: &File,
+    key: &str,
+    ops: &[Modify],
+    out: &mut Output,
+    dry: bool,
+    mut input: Option<&mut dyn io::Read>,
+) -> Result<()> {
     let mut archive = Writable::open_in(PageAligned::new(file.try_clone()?)?, key)?;
     for (index, op) in ops.iter().enumerate() {
-        op.run(&mut archive, out, dry).with_context(|| format!("operation {}", index + 1))?;
+        match &mut input {
+            Some(input) => op.run_with_input(&mut archive, out, dry, Some(&mut **input)),
+            None => op.run(&mut archive, out, dry),
+        }
+        .with_context(|| format!("operation {}", index + 1))?;
     }
     Ok(())
 }
 
-fn verify(file: &File, key: &str) -> Result<()> {
+pub(crate) fn verify(file: &File, reader: File, key: &str) -> Result<OpenArchive> {
     file.sync_all()?;
-    let archive = Archive::open_in(pk2_sync::ReadOnly(file.try_clone()?), key)?;
-    inspect::verify(&archive, file.metadata()?.len()).context("checking modified archive")
+    let opened = OpenArchive::from_file(reader, key)?;
+    inspect::verify(&opened.archive, opened.size).context("checking modified archive")?;
+    Ok(opened)
 }
 
 impl Policy {
-    pub(crate) fn read_only(&self) -> Result<()> {
+    /// Reject write options on commands that do not modify the archive.
+    pub fn read_only(&self) -> Result<()> {
         ensure!(
             !self.dry_run && self.output.is_none() && !self.in_place && !self.backup,
             "archive write options require a mutation"
@@ -75,12 +103,16 @@ impl Policy {
         Ok(())
     }
 
-    pub(crate) fn execute(
+    /// Apply the requested change with this publication policy.
+    ///
+    /// `input` supplies bytes for `Write` operations without inline content.
+    pub fn execute(
         &self,
         path: &Path,
         key: &str,
         change: Change,
         out: &mut Output,
+        input: &mut dyn io::Read,
     ) -> Result<()> {
         let dest = self.output.as_deref().unwrap_or(path);
         let create = matches!(change, Change::Create(_));
@@ -91,7 +123,7 @@ impl Policy {
         );
         ensure!(!new || !dest.try_exists()?, "{} already exists", dest.display());
         if self.dry_run {
-            out.emit(json!({"dry_run":true}), "Dry run: changes will not be saved")?;
+            out.emit_change(|| json!({"dry_run":true}), "Dry run: changes will not be saved")?;
         }
         if self.in_place {
             let Change::Modify(ops) = change else {
@@ -103,8 +135,9 @@ impl Policy {
                 backup(path, &mut file)?;
             }
             out.work_file = Some(Handle::from_file(file.try_clone()?)?);
-            modify(&file, key, &ops, out, false)?;
-            return verify(&file, key);
+            modify_with_input(&file, key, &ops, out, false, Some(input))?;
+            verify(&file, file.try_clone()?, key)?;
+            return Ok(());
         }
         let mut source = if create {
             None
@@ -125,7 +158,10 @@ impl Policy {
                 ensure!(dir.is_dir(), "{} is not a directory", dir.display());
                 let mut target = Writable::create_new_in(PageAligned::new(work.reopen()?)?, key)?;
                 modify::import(&mut target, dir, &PathArg::default(), out)?;
-                out.emit(json!({"create":dest}), format_args!("create {}", dest.display()))?;
+                out.emit_change(
+                    || json!({"create":dest}),
+                    format_args!("create {}", dest.display()),
+                )?;
             }
             Change::Repack(new_key) => {
                 let file = source.as_ref().context("missing repack source")?;
@@ -135,15 +171,18 @@ impl Policy {
                 let mut target =
                     Writable::create_new_in(PageAligned::new(work.reopen()?)?, output_key)?;
                 transfer::repack(&opened.archive, &mut target)?;
-                out.emit(json!({"repack":dest}), format_args!("repack {}", dest.display()))?;
+                out.emit_change(
+                    || json!({"repack":dest}),
+                    format_args!("repack {}", dest.display()),
+                )?;
             }
             Change::Modify(ops) => {
                 io::copy(source.as_mut().context("missing source archive")?, &mut work)?;
-                modify(work.as_file(), key, ops, out, self.dry_run)?;
+                modify_with_input(work.as_file(), key, ops, out, self.dry_run, Some(input))?;
             }
         }
         out.work_file = None;
-        verify(work.as_file(), output_key)?;
+        verify(work.as_file(), work.reopen()?, output_key)?;
         if self.dry_run {
             return Ok(());
         }

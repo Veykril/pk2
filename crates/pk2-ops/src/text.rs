@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::io::{self, Read, Seek};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use encoding_rs::{DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use globset::GlobSet;
 use pk2_sync::sync::readonly::{DirEntry, File};
@@ -11,12 +11,12 @@ use serde::Deserialize;
 use serde_json::json;
 use similar::TextDiff;
 
-use crate::{Archive, Output, PathArg, inspect};
+use crate::{Archive, OperationError, Output, PathArg, inspect};
 
 /// Commands for reading or searching file contents.
 #[derive(Debug, clap::Subcommand, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) enum Text {
+pub enum Text {
     /// Show numbered lines. Detect UTF-8/UTF-16 BOMs, otherwise assume UTF-8.
     Read {
         path: PathArg,
@@ -96,7 +96,7 @@ fn parse_lines(value: &str) -> Result<[usize; 2]> {
 
 impl Text {
     /// Execute against an already opened archive.
-    pub(crate) fn run(&self, archive: &Archive, out: &mut Output) -> Result<()> {
+    pub fn run(&self, archive: &Archive, out: &mut Output) -> Result<()> {
         match self {
             Self::Read { path, lines, tail, encoding } => {
                 ensure!(lines.is_none() || tail.is_none(), "cannot combine lines and tail");
@@ -109,11 +109,12 @@ impl Text {
                     if out.full() {
                         return Ok(false);
                     }
-                    out.emit(
-                        json!({"path": path.as_ref(), "line": number, "text": line}),
+                    out.emit_sized(
+                        path.as_ref().len().saturating_add(line.len()),
+                        || json!({"path": path.as_ref(), "line": number, "text": line}),
                         format_args!("{number}\t{line}"),
                     )?;
-                    Ok(true)
+                    Ok(!out.truncated())
                 };
                 scan(file, encoding, false, |number, line| {
                     if let Some(tail) = tail {
@@ -228,7 +229,7 @@ fn hex(file: File<'_>, path: &PathArg, offset: u64, length: u64, out: &mut Outpu
         }
         let hex = hex.trim_end();
         out.emit(
-            json!({"path": path.as_ref(), "offset": offset, "hex": hex, "ascii": ascii}),
+            || json!({"path": path.as_ref(), "offset": offset, "hex": hex, "ascii": ascii}),
             format_args!("{offset:08x}  {hex:47}  |{ascii}|"),
         )?;
     }
@@ -302,11 +303,13 @@ impl Search {
                     return Ok(false);
                 }
                 let sep = if matched { ':' } else { '-' };
-                out.emit(
-                    json!({"path": path.as_ref(), "line": number, "text": line, "matched": matched}),
+                out.emit_sized(
+                    path.as_ref().len().saturating_add(line.len()),
+                    || json!({"path": path.as_ref(), "line": number, "text": line, "matched": matched}),
                     format_args!("{path}{sep}{number}{sep}{line}"),
                 )?;
-                Ok(true)
+                more = !out.truncated();
+                Ok(more)
             };
             for (number, line) in pending.drain(..) {
                 if !emit(number, &line, false)? {
@@ -322,14 +325,14 @@ impl Search {
             return Ok(false);
         }
         match self.mode {
-            Mode::Files => out.emit(json!({"path": path.as_ref()}), path)?,
+            Mode::Files => out.emit(|| json!({"path": path.as_ref()}), path)?,
             Mode::Count => out.emit(
-                json!({"path": path.as_ref(), "count": count}),
+                || json!({"path": path.as_ref(), "count": count}),
                 format_args!("{path}:{count}"),
             )?,
             Mode::Lines => unreachable!(),
         }
-        Ok(true)
+        Ok(!out.truncated())
     }
 }
 
@@ -349,6 +352,7 @@ fn parse_encoding(label: Option<&str>) -> Result<Option<&'static Encoding>> {
         .map(|label| {
             Encoding::for_label_no_replacement(label.as_bytes())
                 .with_context(|| format!("unknown encoding: {label}"))
+                .context(OperationError::Encoding)
         })
         .transpose()
 }
@@ -357,11 +361,11 @@ fn detect(bytes: &[u8], encoding: Option<&'static Encoding>) -> Result<(&'static
     let Some((bom, len)) = Encoding::for_bom(bytes) else {
         return Ok((encoding.unwrap_or(UTF_8), 0));
     };
-    ensure!(
-        encoding.is_none_or(|encoding| encoding == bom),
-        "encoding conflicts with {} BOM",
-        bom.name()
-    );
+    if encoding.is_some_and(|encoding| encoding != bom) {
+        return Err(
+            anyhow!("encoding conflicts with {} BOM", bom.name()).context(OperationError::Encoding)
+        );
+    }
     Ok((bom, len))
 }
 
@@ -398,7 +402,11 @@ fn scan(
             DecoderResult::InputEmpty => {}
             DecoderResult::Malformed(..) if skip_binary => return Ok(()),
             DecoderResult::Malformed(..) => {
-                bail!("invalid {} data; specify --encoding", decoder.encoding().name())
+                return Err(anyhow!(
+                    "invalid {} data; specify --encoding",
+                    decoder.encoding().name()
+                )
+                .context(OperationError::Encoding));
             }
             DecoderResult::OutputFull => unreachable!(),
         }
@@ -429,18 +437,21 @@ pub(crate) fn replace(
     old: &str,
     new: &str,
     all: bool,
-) -> Result<(Vec<u8>, String)> {
+    preview: bool,
+) -> Result<(Vec<u8>, Option<String>)> {
     ensure!(!old.is_empty(), "old text cannot be empty");
     let (encoding, skip) = detect(bytes, parse_encoding(encoding)?)?;
     let (bom, bytes) = bytes.split_at(skip);
     let text = encoding
         .decode_without_bom_handling_and_without_replacement(bytes)
-        .with_context(|| format!("invalid {} data", encoding.name()))?;
-    let first = text.find(old).context("old text not found")?;
-    ensure!(
-        all || text.rfind(old) == Some(first),
-        "ambiguous match; use --all to replace every occurrence"
-    );
+        .with_context(|| format!("invalid {} data", encoding.name()))
+        .context(OperationError::Encoding)?;
+    let first =
+        text.find(old).context("old text not found").context(OperationError::AmbiguousEdit)?;
+    if !all && text.rfind(old) != Some(first) {
+        return Err(anyhow!("ambiguous match; use --all to replace every occurrence")
+            .context(OperationError::AmbiguousEdit));
+    }
     let normalized;
     let new = if new.contains('\n')
         && let Some((line, _)) = text.split_once('\n')
@@ -466,51 +477,56 @@ pub(crate) fn replace(
         output.extend_from_slice(changed.as_bytes());
     } else {
         let (original, _, errors) = encoding.encode(&text);
-        ensure!(
-            !errors && original.as_ref() == bytes,
-            "original bytes do not round-trip through {}",
-            encoding.name()
-        );
+        if errors || original.as_ref() != bytes {
+            return Err(anyhow!("original bytes do not round-trip through {}", encoding.name())
+                .context(OperationError::Encoding));
+        }
         let (encoded, _, errors) = encoding.encode(&changed);
-        ensure!(
-            !errors
-                && encoding
-                    .decode_without_bom_handling_and_without_replacement(&encoded)
-                    .as_deref()
-                    == Some(changed.as_str()),
-            "replacement cannot be represented losslessly in {}",
-            encoding.name()
-        );
+        if errors
+            || encoding.decode_without_bom_handling_and_without_replacement(&encoded).as_deref()
+                != Some(changed.as_str())
+        {
+            return Err(anyhow!(
+                "replacement cannot be represented losslessly in {}",
+                encoding.name()
+            )
+            .context(OperationError::Encoding));
+        }
         output.extend_from_slice(&encoded);
     }
-    let diff = TextDiff::from_lines(text.as_ref(), changed.as_str())
-        .unified_diff()
-        .header("before", "after")
-        .to_string();
+    let diff = preview.then(|| {
+        TextDiff::from_lines(text.as_ref(), changed.as_str())
+            .unified_diff()
+            .header("before", "after")
+            .to_string()
+    });
     Ok((output, diff))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::text::replace;
+    use crate::{OperationError, text::replace};
 
     #[test]
     fn edit_preserves_utf16_bom_and_crlf() {
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
         let input = utf16("\u{feff}one\r\ntwo\r\n");
-        let (bytes, diff) = replace(&input, None, "two", "三\n四", false).unwrap();
+        let (bytes, diff) = replace(&input, None, "two", "三\n四", false, true).unwrap();
         assert_eq!(bytes, utf16("\u{feff}one\r\n三\r\n四\r\n"));
-        assert!(diff.contains("-two\r\n+三\r\n+四\r\n"));
+        assert!(diff.unwrap().contains("-two\r\n+三\r\n+四\r\n"));
     }
 
     #[test]
     fn overlapping_matches_are_ambiguous() {
-        assert!(replace(b"aaa", None, "aa", "b", false).is_err());
+        let error = replace(b"aaa", None, "aa", "b", false, false).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&OperationError::AmbiguousEdit));
     }
 
     #[test]
     fn reject_lossy_encoding() {
-        assert!(replace(b"a", Some("windows-1252"), "a", "한", false).is_err());
-        assert!(replace(b"a\xff", None, "a", "b", false).is_err());
+        let error = replace(b"a", Some("windows-1252"), "a", "한", false, false).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&OperationError::Encoding));
+        let error = replace(b"a\xff", None, "a", "b", false, false).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&OperationError::Encoding));
     }
 }

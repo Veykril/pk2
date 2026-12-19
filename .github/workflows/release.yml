@@ -61,11 +61,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Upload binary
+      - name: Upload binaries
         uses: taiki-e/upload-rust-binary-action@v1
         with:
-          bin: pk2-cli
-          package: pk2-cli
+          bin: pk2-cli,pk2-mcp
+          package: pk2-cli,pk2-mcp
+          archive: pk2-cli-$target
           target: ${{ matrix.target }}
           build-tool: ${{ contains(matrix.target, 'aarch64-unknown-linux') && 'cross' || 'cargo' }}
           token: ${{ secrets.GITHUB_TOKEN }}

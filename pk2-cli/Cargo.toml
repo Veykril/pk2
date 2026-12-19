@@ -6,16 +6,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
-pk2 = { path = "../" }
+pk2-ops = { path = "../crates/pk2-ops" }
 pk2-sync = { path = "../crates/pk2-sync" }
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
-encoding_rs = "0.8"
-globset = "0.4"
-regex = "1"
-same-file = "1"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-similar = "2"
+
+[dev-dependencies]
 tempfile = "3"

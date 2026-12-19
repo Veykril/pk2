@@ -93,6 +93,74 @@ staged archive. Use `-` for stdin. Host paths are relative to the working direct
 ]
 ```
 
+## pk2-mcp
+
+The [release archives](https://github.com/Veykril/pk2/releases/latest) include
+`pk2-mcp` alongside `pk2-cli`. To build the server from source, use
+`cargo build -p pk2-mcp`. Configure your MCP client to launch the executable
+as a stdio server. For example, in clients that use an `mcpServers` object:
+
+```json
+{
+  "mcpServers": {
+    "pk2": {
+      "command": "/path/to/pk2-mcp",
+      "args": ["--archive-root", "/data/archives", "--transfer-root", "/data/work"]
+    }
+  }
+}
+```
+
+Host paths, including relative roots and paths passed to tools, are resolved
+relative to the **server process's working directory**, not an archive root.
+`--archive-root DIR` is repeatable and defaults to the server's working
+directory. `--transfer-root DIR` is repeatable and enables import and extract
+within the specified directories; without it, both tools are disabled.
+Transfer roots must already exist, but an extraction destination within a
+transfer root can be new. `--read-only` disables writes, including extraction.
+Set `PK2_KEY` in the server's environment for archives using a non-default
+key (default: `169841`).
+
+### Working with archives
+
+1. Call `pk2_open` with `{"name":"media","path":"/data/archives/Media.pk2"}`.
+2. Use `"archive":"media"` in subsequent calls. Archive paths start with `/`
+   and use `/` separators. For example, `pk2_ls` accepts
+   `{"archive":"media","path":"/"}` and `pk2_edit` accepts
+   `{"archive":"media","path":"/config.txt","old":"Enabled=0","new":"Enabled=1"}`.
+3. Changes are staged in a working copy beside the original. Reads see staged
+   changes. Call `pk2_diff` to compare the working copy with the original,
+   then `pk2_save` to validate and publish it, or `pk2_discard` to drop all
+   unsaved changes. If a mutation fails partway through, the server blocks
+   further changes and saving until you discard the working copy.
+   Extraction writes to the host immediately and is not part of this
+   transaction.
+4. Call `pk2_close` when done. A dirty archive must be saved or discarded
+   first. `pk2_archives` takes `{}` and lists open sessions as
+   `{name,path,dirty}` records.
+
+| Tools | Arguments besides `archive` |
+| --- | --- |
+| `pk2_info`, `pk2_verify`, `pk2_diff`, `pk2_save`, `pk2_discard`, `pk2_close` | None |
+| `pk2_ls`, `pk2_du` | Optional `path` (default `/`) |
+| `pk2_tree` | Optional `path` (default `/`), `depth` |
+| `pk2_stat`, `pk2_rm` | `paths` array |
+| `pk2_glob` | `patterns` array |
+| `pk2_read` | `path`; optional `lines` (inclusive one-based `[start,end]`) or `tail`, and `encoding` |
+| `pk2_grep` | `pattern`; optional `paths` and `glob` arrays, `fixed_strings`, `context`, `files_with_matches`, `count`, `ignore_case`, `encoding` |
+| `pk2_hex` | `path`; optional `offset`, `length` (bytes) |
+| `pk2_write` | `path`, UTF-8 `content` string |
+| `pk2_edit` | `path`, `old`, `new`; optional `all`, `encoding` |
+| `pk2_cp`, `pk2_mv` | Archive `source` and `dest` paths |
+| `pk2_import` | Host `source`, archive `path` |
+| `pk2_extract` | Archive `paths` array, host destination directory `to`; optional `depth`, `write_time` |
+
+Successful calls return JSON text with `records` and `truncated`. Queries
+also accept optional `skip` (number of records to skip) and `limit`. Pages
+default to 100 records, with a maximum of 500 and a 64 KiB response budget.
+If the response includes `next_skip`, use it as `skip` with the same query
+to continue. Failed calls are marked with MCP `isError`.
+
 ## License
 
 Licensed under the MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)

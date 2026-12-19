@@ -4,13 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
+use pk2_ops::{Inspect, Modify, OpenArchive, Output, Response, Text};
 use serde_json::{Value, json};
-
-use crate::OpenArchive;
-use crate::inspect::Inspect;
-use crate::modify::Modify;
-use crate::output::{Format, Output, Response};
-use crate::text::Text;
 
 pub(crate) fn manifest(path: &Path) -> Result<Vec<Modify>> {
     let ops: Vec<Modify> = if path == Path::new("-") {
@@ -36,7 +31,7 @@ fn request(opened: &OpenArchive, line: &str, limit: Option<usize>) -> Result<Res
         None => limit,
     };
     let op = object.get("op").and_then(Value::as_str).context("expected string field op")?;
-    let mut out = Output::new(Format::Json, limit);
+    let mut out = Output::records(limit);
     if Inspect::has_subcommand(op) {
         serde_json::from_value::<Inspect>(request)?.run(
             &opened.archive,
