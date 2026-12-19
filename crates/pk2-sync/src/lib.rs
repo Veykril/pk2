@@ -388,6 +388,7 @@ where
     L: LockChoice,
 {
     pub fn open_file_mut<P: AsRef<str>>(&mut self, path: P) -> OpenResult<FileMut<'_, B, L>> {
+        self.chain_index.check_block_links()?;
         let (chain, entry_idx, entry) = self
             .root_resolve_path_to_entry_and_parent(path)?
             .ok_or_else(|| IoError::new(IoErrorKind::InvalidData, "Expected a file entry"))?;
@@ -395,27 +396,109 @@ where
         Ok(FileMut::new(self, chain, entry_idx))
     }
 
-    /// Currently only replaces the entry with an empty one making the data
-    /// inaccessible by normal means
-    pub fn delete_file<P: AsRef<str>>(&mut self, path: P) -> OpenResult<()> {
-        let (chain_index, entry_idx, entry) = self
+    /// Creates a directory and any missing parents. Fails if the target already exists.
+    pub fn create_dir(&mut self, path: impl AsRef<str>) -> OpenResult<()> {
+        self.chain_index.check_block_links()?;
+        let path = check_root(path.as_ref())?;
+        if path.is_empty() {
+            return Err(IoErrorKind::AlreadyExists.into());
+        }
+        if path
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "" | "." | "..") || part.contains('\0'))
+        {
+            return Err(IoErrorKind::InvalidInput.into());
+        }
+        let blowfish = self.blowfish.as_deref();
+        self.stream.with_lock(|stream| {
+            let (parent, index, name) = Self::create_entry_at(
+                &mut self.chain_index,
+                blowfish,
+                stream,
+                ChainIndex::PK2_ROOT_CHAIN_OFFSET,
+                path,
+            )?;
+            let chain = io::allocate_new_block_chain(
+                blowfish,
+                &mut *stream,
+                self.chain_index.get_mut(parent).unwrap(),
+                name,
+                index,
+            )?;
+            self.chain_index.insert(chain.chain_index(), chain);
+            stream.flush()
+        })
+    }
+
+    /// Copies the creation and modification times to an existing non-root directory.
+    pub fn copy_directory_times<B2, L2: LockChoice>(
+        &mut self,
+        path: impl AsRef<str>,
+        source: &Directory<'_, B2, L2>,
+    ) -> OpenResult<()> {
+        self.chain_index.check_block_links()?;
+        let (parent, index, entry) = self
             .root_resolve_path_to_entry_and_parent_mut(path)?
+            .ok_or_else(|| IoError::from(IoErrorKind::InvalidInput))?;
+        Self::is_dir(entry)?;
+        let entry = entry.as_non_empty_mut().unwrap();
+        let source = source.entry();
+        entry.create_time = source.create_time;
+        entry.modify_time = source.modify_time;
+        self.persist_entry(parent, index)
+    }
+
+    /// Removes an empty directory, never the archive root or a backlink.
+    pub fn delete_dir(&mut self, path: impl AsRef<str>) -> OpenResult<()> {
+        self.chain_index.check_block_links()?;
+        let (parent, index, entry) = self
+            .root_resolve_path_to_entry_and_parent(path)?
+            .ok_or_else(|| IoError::from(IoErrorKind::InvalidInput))?;
+        let children = entry.children().ok_or_else(|| IoError::from(IoErrorKind::NotADirectory))?;
+        if children == ChainIndex::PK2_ROOT_CHAIN_OFFSET || entry.backlink().is_some() {
+            return Err(IoErrorKind::InvalidInput.into());
+        }
+        let chain = self
+            .chain_index
+            .get(children)
+            .ok_or_else(|| IoError::from(IoErrorKind::InvalidData))?;
+        if chain
+            .entries()
+            .filter_map(PackEntry::as_non_empty)
+            .any(|entry| entry.backlink().is_none())
+        {
+            return Err(IoErrorKind::DirectoryNotEmpty.into());
+        }
+        self.clear_entry(parent, index)
+    }
+
+    /// Removes a file entry without reclaiming its data.
+    pub fn delete_file<P: AsRef<str>>(&mut self, path: P) -> OpenResult<()> {
+        self.chain_index.check_block_links()?;
+        let (parent, index, entry) = self
+            .root_resolve_path_to_entry_and_parent(path)?
             .ok_or_else(|| IoError::new(IoErrorKind::InvalidData, "Expected a file entry"))?;
         Self::is_file(entry)?;
-        entry.clear();
+        self.clear_entry(parent, index)
+    }
 
+    fn clear_entry(&mut self, parent: ChainOffset, index: usize) -> OpenResult<()> {
+        let previous = self.chain_index.get_entry_mut(parent, index).unwrap().clear();
+        self.persist_entry(parent, index).inspect_err(|_| {
+            *self.chain_index.get_entry_mut(parent, index).unwrap() = previous;
+        })
+    }
+
+    fn persist_entry(&self, parent: ChainOffset, index: usize) -> OpenResult<()> {
+        let chain = self.chain_index.get(parent).unwrap();
         self.stream.with_lock(|stream| {
-            crate::io::write_chain_entry(
-                self.blowfish.as_deref(),
-                stream,
-                self.chain_index.get(chain_index).unwrap(),
-                entry_idx,
-            )
-        })?;
-        Ok(())
+            io::write_chain_entry(self.blowfish.as_deref(), &mut *stream, chain, index)?;
+            stream.flush()
+        })
     }
 
     pub fn create_file<P: AsRef<str>>(&mut self, path: P) -> OpenResult<FileMut<'_, B, L>> {
+        self.chain_index.check_block_links()?;
         let path = check_root(path.as_ref())?;
         let (chain, entry_idx, file_name) = self.stream.with_lock(|stream| {
             Self::create_entry_at(
@@ -434,7 +517,7 @@ where
             0,
             entry.next_block(),
         );
-        Ok(FileMut::new(self, chain, entry_idx))
+        Ok(FileMut::new_truncated(self, chain, entry_idx))
     }
 
     /// Creates a file at the given path, or truncates it if it already exists.
@@ -446,6 +529,7 @@ where
         &mut self,
         path: P,
     ) -> OpenResult<FileMut<'_, B, L>> {
+        self.chain_index.check_block_links()?;
         let path_str = path.as_ref();
         // Try to open the file if it exists
         match self.root_resolve_path_to_entry_and_parent(path_str) {

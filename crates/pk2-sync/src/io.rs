@@ -117,9 +117,9 @@ pub fn allocate_new_block_chain<F: io::Seek + io::Write>(
     debug_assert!(current_chain.contains_entry_index(chain_entry_idx));
     let new_chain_offset = stream_len(&mut stream).map(ChainOffset)?;
 
-    let entry = &mut current_chain[chain_entry_idx];
+    let entry = &current_chain[chain_entry_idx];
     debug_assert!(entry.is_empty());
-    *entry = PackEntry::new_directory(dir_name, new_chain_offset, entry.next_block());
+    let entry = PackEntry::new_directory(dir_name, new_chain_offset, entry.next_block());
 
     let mut block = PackBlock::default();
     block[0] = PackEntry::new_directory(".", new_chain_offset, None);
@@ -128,7 +128,8 @@ pub fn allocate_new_block_chain<F: io::Seek + io::Write>(
 
     let offset = current_chain.stream_offset_for_entry(chain_entry_idx).unwrap();
 
-    write_entry_at(blowfish, stream, offset, &current_chain[chain_entry_idx])?;
+    write_entry_at(blowfish, stream, offset, &entry)?;
+    current_chain[chain_entry_idx] = entry;
     Ok(PackBlockChain::from_blocks(vec![(BlockOffset(new_chain_offset.0), block)]))
 }
 

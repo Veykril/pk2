@@ -118,6 +118,13 @@ where
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Clean,
+    Metadata,
+    Contents,
+}
+
 /// A writable file entry in a pk2 archive.
 pub struct FileMut<'pk2, Buffer, L>
 where
@@ -131,8 +138,7 @@ where
     entry_index: usize,
     data: Cursor<Vec<u8>>,
     update_modify_time: bool,
-    // if true, don't fetch existing data on read/write - start fresh
-    truncated: bool,
+    pending: Pending,
 }
 
 impl<'pk2, Buffer, L> FileMut<'pk2, Buffer, L>
@@ -151,7 +157,7 @@ where
             entry_index,
             data: Cursor::new(Vec::new()),
             update_modify_time: true,
-            truncated: false,
+            pending: Pending::Clean,
         }
     }
 
@@ -162,14 +168,9 @@ where
         chain: ChainOffset,
         entry_index: usize,
     ) -> Self {
-        FileMut {
-            archive,
-            chain,
-            entry_index,
-            data: Cursor::new(Vec::new()),
-            update_modify_time: true,
-            truncated: true,
-        }
+        let mut file = Self::new(archive, chain, entry_index);
+        file.pending = Pending::Contents;
+        file
     }
 
     pub fn modify_time(&self) -> Option<SystemTime> {
@@ -194,6 +195,7 @@ where
     }
 
     pub fn copy_file_times<Buffer2, L2: LockChoice>(&mut self, other: &File<'_, Buffer2, L2>) {
+        self.update_modify_time = false;
         let this = self.entry_mut();
         let other = other.entry();
         this.modify_time = other.modify_time;
@@ -201,6 +203,9 @@ where
     }
 
     pub fn size(&self) -> u32 {
+        if self.pending == Pending::Contents {
+            return self.data.get_ref().len() as u32;
+        }
         self.entry().file_data().unwrap().1
     }
 
@@ -217,6 +222,9 @@ where
     }
 
     fn entry_mut(&mut self) -> &mut NonEmptyEntry {
+        if self.pending == Pending::Clean {
+            self.pending = Pending::Metadata;
+        }
         self.archive
             .chain_index
             .get_entry_mut(self.chain, self.entry_index)
@@ -233,11 +241,7 @@ where
     }
 
     fn try_fetch_data(&mut self) -> io::Result<()> {
-        if !self.truncated && self.data.get_ref().is_empty() && self.size() > 0 {
-            self.fetch_data()
-        } else {
-            Ok(())
-        }
+        if self.data.get_ref().is_empty() && self.size() > 0 { self.fetch_data() } else { Ok(()) }
     }
 }
 
@@ -247,7 +251,7 @@ where
     L: LockChoice,
 {
     fn seek(&mut self, seek: SeekFrom) -> io::Result<u64> {
-        let size = self.data.get_ref().len().max(self.size() as usize) as u64;
+        let size = u64::from(self.size());
         seek_impl(seek, self.data.position(), size).inspect(|&new_pos| {
             self.data.set_position(new_pos);
         })
@@ -270,10 +274,8 @@ where
     }
 
     fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        let len = buf.len();
-        let size = self.data.get_ref().len().max(self.size() as usize);
-        buf.resize(len + size, 0);
-        self.read_exact(&mut buf[len..]).map(|()| size)
+        self.try_fetch_data()?;
+        self.data.read_to_end(buf)
     }
 }
 
@@ -284,47 +286,46 @@ where
 {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.try_fetch_data()?;
-        let len = self.data.get_ref().len();
-        match len.checked_add(buf.len()).map(|new_len| new_len.checked_sub(u32::MAX as usize)) {
-            // data + buf < u32::MAX
-            Some(None | Some(0)) => self.data.write(buf),
-            // data + buf > u32::MAX, truncate buf
-            Some(Some(slice_overflow)) => self.data.write(&buf[..buf.len() - slice_overflow]),
-            // data + buf overflows usize::MAX
-            None => Ok(0),
+        let remaining = u64::from(u32::MAX).saturating_sub(self.data.position()) as usize;
+        let len = remaining.min(buf.len());
+        if len == 0 {
+            return Ok(0);
         }
+        let written = self.data.write(&buf[..len])?;
+        self.pending = Pending::Contents;
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.data.get_ref().is_empty() {
-            return Ok(()); // nothing to write
-        }
-        if self.update_modify_time {
-            self.set_modify_time(SystemTime::now());
+        if self.pending == Pending::Clean {
+            return self.archive.stream.with_lock(Write::flush);
         }
         let chain = self.archive.chain_index.get_mut(self.chain).expect("invalid chain");
-        let entry_offset = chain.stream_offset_for_entry(self.entry_index).expect("invalid entry");
-
-        let entry = chain.get_mut(self.entry_index).expect("invalid entry");
-
-        let data = &self.data.get_ref()[..];
-        debug_assert!(data.len() <= !0u32 as usize);
-        let data_len = data.len() as u32;
         self.archive.stream.with_lock(|stream| {
-            let (mut pos_data, mut size) = entry.as_non_empty().unwrap().file_data().unwrap();
-            // new unwritten file/more data than what fits, so use a new block
-            if data_len > size {
-                // Append data at the end of the buffer as it no longer fits
-                // This causes fragmentation
-                pos_data = crate::io::append_data(&mut *stream, data)?;
-            } else {
-                // data fits into the previous buffer space
-                crate::io::write_data_at(&mut *stream, pos_data, data)?;
+            if self.pending == Pending::Contents {
+                let entry = chain[self.entry_index].as_non_empty_mut().expect("invalid entry");
+                let (mut offset, size) = entry.file_data().unwrap();
+                let data = self.data.get_ref();
+                if data.len() > size as usize {
+                    offset = crate::io::append_data(&mut *stream, data)?;
+                } else if !data.is_empty() {
+                    crate::io::write_data_at(&mut *stream, offset, data)?;
+                }
+                entry.set_file_data(offset, data.len() as u32).unwrap();
+                if self.update_modify_time {
+                    entry.modify_time = SystemTime::now().into();
+                }
             }
-            size = data_len;
-            entry.as_non_empty_mut().unwrap().set_file_data(pos_data, size).unwrap();
-            crate::io::write_entry_at(self.archive.blowfish.as_deref(), stream, entry_offset, entry)
-        })
+            crate::io::write_chain_entry(
+                self.archive.blowfish.as_deref(),
+                &mut *stream,
+                chain,
+                self.entry_index,
+            )?;
+            stream.flush()
+        })?;
+        self.pending = Pending::Clean;
+        Ok(())
     }
 }
 
@@ -334,7 +335,9 @@ where
     L: LockChoice,
 {
     fn drop(&mut self) {
-        let _ = self.flush();
+        if self.pending != Pending::Clean {
+            let _ = self.flush();
+        }
     }
 }
 
@@ -411,7 +414,7 @@ impl<'pk2, Buffer, L: LockChoice> Directory<'pk2, Buffer, L> {
         Directory { archive, chain, entry_index }
     }
 
-    fn entry(&self) -> &'pk2 NonEmptyEntry {
+    pub(super) fn entry(&self) -> &'pk2 NonEmptyEntry {
         self.archive
             .chain_index
             .get_entry(self.chain.unwrap_or(ChainIndex::PK2_ROOT_CHAIN_OFFSET), self.entry_index)
@@ -427,9 +430,9 @@ impl<'pk2, Buffer, L: LockChoice> Directory<'pk2, Buffer, L> {
         self.archive.chain_index.get(chain).expect("invalid dir object")
     }
 
+    /// Whether this directory refers to the current or parent directory.
     pub fn is_backlink(&self) -> bool {
-        // TODO: Record backlinks in the graph when building the chain index
-        matches!(self.entry().name(), "." | "..")
+        self.entry().backlink().is_some()
     }
 
     pub fn name(&self) -> &'pk2 str {

@@ -38,6 +38,64 @@ fn create_test_archive() -> Pk2<Cursor<Vec<u8>>> {
 }
 
 #[test]
+fn named_cycle_through_an_alias_is_readable_but_not_writable() {
+    let mut archive = Pk2::create_new_in_memory("").unwrap();
+    archive.create_file("/a/one").unwrap().write_all(b"one").unwrap();
+    archive.create_file("/b/two").unwrap().write_all(b"two").unwrap();
+    let mut bytes = Vec::from(archive);
+    let head = |slot: usize| {
+        let start = 256 + slot * 128 + 106;
+        u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
+    };
+    let a = head(1);
+    let b = head(2);
+    for (parent, child) in [(a, b), (b, a)] {
+        let start = parent as usize + 3 * 128;
+        bytes[start] = 1;
+        bytes[start + 1..start + 5].copy_from_slice(b"link");
+        bytes[start + 106..start + 114].copy_from_slice(&child.to_le_bytes());
+    }
+    let mut archive = Pk2::open_in(Cursor::new(bytes), "").unwrap();
+    assert!(archive.chain_index().check_block_links().is_err());
+    assert!(archive.open_file_mut("/a/one").is_err());
+    assert!(archive.create_file_truncate("/b/two").is_err());
+    assert_eq!(archive.read("/a/../b/two").unwrap(), b"two");
+    let mut names = Vec::new();
+    archive
+        .for_each_file("/", |_, file| {
+            names.push(file.name().to_owned());
+            Ok(())
+        })
+        .unwrap();
+    names.sort();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names.first().unwrap(), "one");
+    assert_eq!(names.last().unwrap(), "two");
+}
+
+#[test]
+fn named_ancestor_link_is_not_a_parent_backlink() {
+    let mut archive = Pk2::create_new_in_memory("").unwrap();
+    archive.create_file("/sub/file").unwrap().write_all(b"ok").unwrap();
+    let mut bytes = Vec::from(archive);
+    let start = 256 + 128 + 106;
+    let sub = u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap()) as usize;
+    let parent_name = sub + 128 + 1;
+    bytes[parent_name..parent_name + 4].copy_from_slice(b"loop");
+    let mut archive = Pk2::open_in(Cursor::new(bytes), "").unwrap();
+    assert!(archive.open_directory("/sub/loop").is_err());
+    assert!(archive.open_file_mut("/sub/file").is_err());
+    let mut files = Vec::new();
+    archive
+        .for_each_file("/", |_, file| {
+            files.push(file.name().to_owned());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(files, ["file"]);
+}
+
+#[test]
 fn open_root_directory() {
     let archive = Pk2::<Cursor<Vec<u8>>>::create_new_in_memory("test").unwrap();
     let root = archive.open_root_dir();
