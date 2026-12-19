@@ -29,7 +29,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Create Release
         run: gh release view "$TAG_NAME" || gh release create "$TAG_NAME" --verify-tag --draft --generate-notes
 
@@ -54,7 +54,7 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG_NAME }}
       - name: Install Rust toolchain
@@ -76,7 +76,7 @@ jobs:
   #   needs: upload-assets
   #   runs-on: ubuntu-latest
   #   steps:
-  #     - uses: actions/checkout@v4
+  #     - uses: actions/checkout@v6
   #     - name: Install Rust toolchain
   #       uses: dtolnay/rust-toolchain@stable
   #     - name: Publish pk2
