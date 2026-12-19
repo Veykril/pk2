@@ -35,9 +35,11 @@ mod std_impls {
         pub fn into_systime(self) -> Option<SystemTime> {
             let FILETIME { dwLowDateTime: low, dwHighDateTime: high } = self;
             let ftime = ((high as u64) << 32) | low as u64;
-            let nanos =
-                ftime.checked_sub(FILETIME::MS_EPOCH)? * (FILETIME::RESOLUTION_SCALE as u64);
-            Some(SystemTime::UNIX_EPOCH + core::time::Duration::from_nanos(nanos))
+            let ticks = ftime.checked_sub(Self::MS_EPOCH)?;
+            SystemTime::UNIX_EPOCH.checked_add(core::time::Duration::new(
+                ticks / 10_000_000,
+                (ticks % 10_000_000) as u32 * Self::RESOLUTION_SCALE as u32,
+            ))
         }
     }
 
