@@ -272,5 +272,6 @@ exercise the same query records in `test-data/queries.rs`.
 
 The extended checks run separately from pull requests. The workflow records
 the property seed and retains coverage, mutation reports and failing fuzz inputs.
-Replay a saved input with `cargo +nightly fuzz run archive_edits <file>`.
+On Linux, replay a saved input with
+`cargo +nightly fuzz run --target "$(rustc +nightly --print host-tuple)" archive_edits <file>`.
 Keep external game archives out of the repository and CI artifacts.

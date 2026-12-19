@@ -54,7 +54,7 @@ mutations:
 # Differentially exercise file edits and reopening against an in-memory byte model
 [unix]
 fuzz seconds="60":
-    cargo +nightly fuzz run archive_edits -- -max_total_time={{seconds}} -max_len=512
+    cargo +nightly fuzz run --target "$(rustc +nightly --print host-tuple)" archive_edits -- -max_total_time={{seconds}} -max_len=512
 
 # Run the same harness without sanitizer coverage on Windows MSVC
 [windows]
