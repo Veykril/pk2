@@ -404,10 +404,7 @@ where
         if path.is_empty() {
             return Err(IoErrorKind::AlreadyExists.into());
         }
-        if path
-            .split(['/', '\\'])
-            .any(|part| matches!(part, "" | "." | "..") || part.contains('\0'))
-        {
+        if path.split(['/', '\\']).any(|part| matches!(part, "." | "..")) {
             return Err(IoErrorKind::InvalidInput.into());
         }
         let blowfish = self.blowfish.as_deref();
@@ -551,10 +548,10 @@ where
         }
     }
 
-    /// This function traverses the whole path creating anything that does not
-    /// yet exist returning the last created entry. This means using parent and
-    /// current dir parts in a path that in the end directs to an already
-    /// existing path might still create new directories that arent actually being used.
+    /// Creates the missing parents of `path`, returning the chain, free slot and name for its last
+    /// part.
+    ///
+    /// Existing `.` and `..` entries are followed. Missing parts must be storable names.
     fn create_entry_at<'p>(
         chain_index: &mut ChainIndex,
         blowfish: Option<&Blowfish>,
@@ -563,21 +560,19 @@ where
         path: &'p str,
     ) -> OpenResult<(ChainOffset, usize, &'p str)> {
         use crate::io::{allocate_empty_block, allocate_new_block_chain, write_chain_entry};
-        let (mut current_chain_index, missing) = chain_index
+        let (mut current_chain_index, mut components) = chain_index
             .validate_dir_path_until(chain, path)
             .map_err(|e| IoError::new(IoErrorKind::InvalidInput, e))?
             .ok_or_else(|| IoError::from(IoErrorKind::AlreadyExists))?;
         // Check every missing part before writing, so that a bad one leaves no parents behind.
-        let missing: Vec<&str> = missing.collect();
-        for name in &missing {
-            if matches!(*name, "" | "." | "..") || !PackEntry::can_store_name(name) {
+        for name in components.clone() {
+            if matches!(name, "" | "." | "..") || !PackEntry::can_store_name(name) {
                 return Err(IoError::new(
                     IoErrorKind::InvalidInput,
                     format!("invalid entry name {name:?}"),
                 ));
             }
         }
-        let mut components = missing.into_iter().peekable();
 
         while let Some(component) = components.next() {
             let current_chain = chain_index

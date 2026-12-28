@@ -7,7 +7,7 @@ Notable changes to `pk2`, `pk2-sync`, `pk2-cli`, and `pk2-mcp` are recorded here
 - `pk2` and `pk2-sync`: Repeated block continuations and named directory cycles no longer prevent reading or extracting reachable files. Mutations refuse the recovered index. Normal `.` and `..` links remain usable.
 - `pk2-sync`: Added directory creation, empty-directory deletion and directory timestamp copying. Empty file creation and truncation now persist.
 
-- `pk2-sync`: `create_file`, `create_file_truncate` and `create_dir` return `InvalidInput` for names that would not read back unchanged: empty, `.` or `..`, containing NUL, longer than 88 encoded bytes, or not representable in EUC-KR. Such files used to be written under a shortened or altered name.
+- `pk2-sync`: `create_file`, `create_file_truncate` and `create_dir` return `InvalidInput` when they would have to create a name that does not read back unchanged: empty, `.` or `..`, containing NUL, longer than 88 encoded bytes, or not representable in EUC-KR. Such files used to be written under a shortened or altered name.
 - `pk2`: Added `PackEntry::can_store_name`.
 
 - `pk2-sync`: Failed reads no longer append zeroes to the caller's buffer or leave incomplete file contents cached for a subsequent write.

@@ -1,6 +1,6 @@
 //! Tests for Directory operations, enumeration, and navigation.
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, ErrorKind, Write};
 
 use pk2_sync::sync::{DirEntry, Pk2};
 
@@ -403,10 +403,19 @@ fn creating_an_unstorable_name_fails_without_touching_the_archive() {
     let long_korean = "한".repeat(45);
     for name in ["", ".", "..", "nul\0byte", "\u{1f600}", &long, &long_korean] {
         for path in [format!("/{name}"), format!("/new/{name}"), format!("/new/{name}/file")] {
+            // The root and its `.` entry already exist.
+            let [create, truncate, mkdir] = match &*path {
+                "/" => [ErrorKind::InvalidInput, ErrorKind::InvalidInput, ErrorKind::AlreadyExists],
+                "/." => [ErrorKind::AlreadyExists, ErrorKind::InvalidData, ErrorKind::InvalidInput],
+                _ => [ErrorKind::InvalidInput; 3],
+            };
             let mut archive = Pk2::create_new_in_memory("").unwrap();
-            assert!(archive.create_file(&path).is_err(), "create {path:?}");
-            assert!(archive.create_file_truncate(&path).is_err(), "truncate {path:?}");
-            assert!(archive.create_dir(&path).is_err(), "mkdir {path:?}");
+            let err = archive.create_file(&path).err().map(|e| e.kind());
+            assert_eq!(err, Some(create), "create {path:?}");
+            let err = archive.create_file_truncate(&path).err().map(|e| e.kind());
+            assert_eq!(err, Some(truncate), "truncate {path:?}");
+            let err = archive.create_dir(&path).err().map(|e| e.kind());
+            assert_eq!(err, Some(mkdir), "mkdir {path:?}");
             let empty = Pk2::create_new_in_memory("").unwrap();
             assert_eq!(Vec::from(archive), Vec::<u8>::from(empty), "{path:?}");
         }

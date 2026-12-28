@@ -291,7 +291,7 @@ impl ChainIndex {
         mut chain: ChainOffset,
         path: &'p str,
     ) -> ChainLookupResult<
-        Option<(ChainOffset, iter::Peekable<impl use<'p> + Iterator<Item = &'p str>>)>,
+        Option<(ChainOffset, iter::Peekable<impl use<'p> + Iterator<Item = &'p str> + Clone>)>,
     > {
         let mut components = path.split(['/', '\\']).peekable();
         while let Some(component) = components.peek() {
