@@ -396,3 +396,40 @@ fn case_insensitive_file_lookup() {
     assert!(result2.is_ok());
     assert!(result3.is_ok());
 }
+
+#[test]
+fn creating_an_unstorable_name_fails_without_touching_the_archive() {
+    let long = "x".repeat(89);
+    let long_korean = "한".repeat(45);
+    for name in ["", ".", "..", "nul\0byte", "\u{1f600}", &long, &long_korean] {
+        for path in [format!("/{name}"), format!("/new/{name}"), format!("/new/{name}/file")] {
+            let mut archive = Pk2::create_new_in_memory("").unwrap();
+            assert!(archive.create_file(&path).is_err(), "create {path:?}");
+            assert!(archive.create_file_truncate(&path).is_err(), "truncate {path:?}");
+            assert!(archive.create_dir(&path).is_err(), "mkdir {path:?}");
+            let empty = Pk2::create_new_in_memory("").unwrap();
+            assert_eq!(Vec::from(archive), Vec::<u8>::from(empty), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn creating_a_file_still_follows_existing_backlinks() {
+    let mut archive = Pk2::create_new_in_memory("").unwrap();
+    archive.create_dir("/a").unwrap();
+    archive.create_file("/a/../b").unwrap().write_all(b"b").unwrap();
+    assert_eq!(archive.read("/b").unwrap(), b"b");
+}
+
+#[test]
+fn longest_names_read_back_after_reopening() {
+    let mut archive = Pk2::create_new_in_memory("").unwrap();
+    let paths = [format!("/{}", "x".repeat(88)), format!("/{}", "한".repeat(44))];
+    for path in &paths {
+        archive.create_file(path).unwrap().write_all(b"data").unwrap();
+    }
+    let archive = Pk2::open_in(Cursor::new(Vec::from(archive)), "").unwrap();
+    for path in &paths {
+        assert_eq!(archive.read(path).unwrap(), b"data");
+    }
+}
