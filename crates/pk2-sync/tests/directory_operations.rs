@@ -423,6 +423,30 @@ fn creating_an_unstorable_name_fails_without_touching_the_archive() {
 }
 
 #[test]
+fn root_stays_usable_without_its_self_entry() {
+    let mut archive = Pk2::create_new_in_memory("").unwrap();
+    archive.create_file("/dir/file").unwrap().write_all(b"data").unwrap();
+    let mut bytes = Vec::from(archive);
+    bytes[256..384].fill(0);
+
+    let mut archive = Pk2::<Cursor<Vec<u8>>>::open_in(Cursor::new(bytes), "").unwrap();
+    let root = archive.open_root_dir();
+    assert_eq!(root.entries().count(), 1);
+    assert_eq!(root.name(), ".");
+    assert!(root.is_backlink());
+    assert_eq!((root.create_time(), root.modify_time()), (None, None));
+    assert_eq!(root.open_file("dir/file").unwrap().size(), 4);
+
+    // The new file takes over the slot of the missing entry.
+    archive.create_file("/first").unwrap().write_all(b"first").unwrap();
+    let archive = Pk2::<Cursor<Vec<u8>>>::open_in(Cursor::new(Vec::from(archive)), "").unwrap();
+    let root = archive.open_directory("/").unwrap();
+    assert_eq!(root.files().map(|file| file.name()).collect::<Vec<_>>(), ["first"]);
+    assert_eq!(root.name(), ".");
+    assert_eq!(archive.read("/dir/file").unwrap(), b"data");
+}
+
+#[test]
 fn creating_a_file_still_follows_existing_backlinks() {
     let mut archive = Pk2::create_new_in_memory("").unwrap();
     archive.create_dir("/a").unwrap();

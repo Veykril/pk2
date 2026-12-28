@@ -440,7 +440,7 @@ where
             .ok_or_else(|| IoError::from(IoErrorKind::InvalidInput))?;
         Self::is_dir(entry)?;
         let entry = entry.as_non_empty_mut().unwrap();
-        let source = source.entry();
+        let source = source.entry().ok_or_else(|| IoError::from(IoErrorKind::InvalidData))?;
         entry.create_time = source.create_time;
         entry.modify_time = source.modify_time;
         self.persist_entry(parent, index)

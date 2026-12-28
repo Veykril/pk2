@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use pk2::block_chain::PackBlockChain;
 use pk2::chain_index::ChainIndex;
-use pk2::entry::{NonEmptyEntry, PackEntry};
+use pk2::entry::{Backlink, NonEmptyEntry, PackEntry};
 use pk2::{ChainOffset, StreamOffset};
 
 use crate::{Lock, LockChoice, Pk2};
@@ -411,16 +411,24 @@ impl<'pk2, Buffer, L: LockChoice> Directory<'pk2, Buffer, L> {
         Directory { archive, chain, entry_index }
     }
 
-    pub(super) fn entry(&self) -> &'pk2 NonEmptyEntry {
-        self.archive
-            .chain_index
-            .get_entry(self.chain.unwrap_or(ChainIndex::PK2_ROOT_CHAIN_OFFSET), self.entry_index)
-            .and_then(PackEntry::as_non_empty)
-            .expect("invalid file object")
+    /// The entry describing this directory, or `None` for a root without a `.` entry.
+    pub(super) fn entry(&self) -> Option<&'pk2 NonEmptyEntry> {
+        let index = &self.archive.chain_index;
+        let Some(chain) = self.chain else {
+            return index
+                .get_entry(ChainIndex::PK2_ROOT_CHAIN_OFFSET, self.entry_index)?
+                .as_non_empty()
+                .filter(|entry| matches!(entry.backlink(), Some(Backlink::Current(_))));
+        };
+        let entry = index.get_entry(chain, self.entry_index).and_then(PackEntry::as_non_empty);
+        Some(entry.expect("invalid dir object"))
     }
 
     fn pos_children(&self) -> ChainOffset {
-        self.entry().directory_children_offset().unwrap()
+        if self.chain.is_none() {
+            return ChainIndex::PK2_ROOT_CHAIN_OFFSET;
+        }
+        self.entry().and_then(NonEmptyEntry::directory_children_offset).unwrap()
     }
     // returns the chain this folder represents
     fn dir_chain(&self, chain: ChainOffset) -> &'pk2 PackBlockChain {
@@ -429,19 +437,20 @@ impl<'pk2, Buffer, L: LockChoice> Directory<'pk2, Buffer, L> {
 
     /// Whether this directory refers to the current or parent directory.
     pub fn is_backlink(&self) -> bool {
-        self.entry().backlink().is_some()
+        self.entry().is_none_or(|entry| entry.backlink().is_some())
     }
 
+    /// The name of this directory, `.` for the root.
     pub fn name(&self) -> &'pk2 str {
-        self.entry().name()
+        self.entry().map_or(".", NonEmptyEntry::name)
     }
 
     pub fn modify_time(&self) -> Option<SystemTime> {
-        self.entry().modify_time.into_systime()
+        self.entry()?.modify_time.into_systime()
     }
 
     pub fn create_time(&self) -> Option<SystemTime> {
-        self.entry().create_time.into_systime()
+        self.entry()?.create_time.into_systime()
     }
 
     pub fn open_file(&self, path: &str) -> io::Result<File<'pk2, Buffer, L>> {

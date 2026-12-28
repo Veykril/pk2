@@ -9,6 +9,7 @@ Notable changes to `pk2`, `pk2-sync`, `pk2-cli`, and `pk2-mcp` are recorded here
 
 - `pk2-sync`: `create_file`, `create_file_truncate` and `create_dir` return `InvalidInput` when they would have to create a name that does not read back unchanged: empty, `.` or `..`, containing NUL, longer than 88 encoded bytes, or not representable in EUC-KR. Such files used to be written under a shortened or altered name.
 - `pk2`: Added `PackEntry::can_store_name`. `NonEmptyEntry::set_name` now applies the same rule instead of limiting names to 88 UTF-8 bytes.
+- `pk2-sync`: Accessing the root directory no longer panics when its `.` entry is missing or damaged.
 
 - `pk2-sync`: Failed reads no longer append zeroes to the caller's buffer or leave incomplete file contents cached for a subsequent write.
 
