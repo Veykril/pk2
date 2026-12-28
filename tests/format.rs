@@ -270,3 +270,22 @@ fn multibyte_names_use_encoded_bytes_for_the_wire_limit() {
     assert_eq!(written, wire);
     assert_eq!(PackEntry::parse(&wire).unwrap(), entry);
 }
+
+#[cfg(feature = "euc-kr")]
+#[test]
+fn storable_names_are_exactly_those_that_read_back_unchanged() {
+    let stored = |name: &str| {
+        let mut wire = [0; 128];
+        PackEntry::new_file(name, StreamOffset(nonzero(1)), 0, None).write_to(&mut wire);
+        PackEntry::parse(&wire).unwrap().name() == Some(name)
+    };
+    for name in (0..=u32::from(char::MAX)).filter_map(char::from_u32).map(String::from) {
+        assert_eq!(PackEntry::can_store_name(&name), stored(&name), "{name:?}");
+    }
+    for part in ["a", "한"] {
+        for count in 1..=90 {
+            let name = part.repeat(count);
+            assert_eq!(PackEntry::can_store_name(&name), stored(&name), "{part} x {count}");
+        }
+    }
+}

@@ -2,7 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Result, ensure};
-use encoding_rs::EUC_KR;
+use pk2::entry::PackEntry;
 use serde::Deserialize;
 
 /// An absolute, validated archive path, using `/` as the separator.
@@ -21,8 +21,7 @@ fn component(name: &str) -> Result<&str> {
         !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0']),
         "invalid archive name {name:?}"
     );
-    let (encoded, _, errors) = EUC_KR.encode(name);
-    ensure!(!errors && encoded.len() <= 88, "name must fit 88 EUC-KR bytes: {name:?}");
+    ensure!(PackEntry::can_store_name(name), "name must fit 88 EUC-KR bytes: {name:?}");
     Ok(name)
 }
 

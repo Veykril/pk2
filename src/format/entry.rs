@@ -210,6 +210,24 @@ impl PackEntry {
     pub fn is_empty(&self) -> bool {
         self.entry.is_none()
     }
+
+    /// Whether `name` reads back unchanged once written to an archive.
+    ///
+    /// [`write_to`](Self::write_to) shortens names longer than 88 encoded bytes, reading stops at
+    /// the first NUL, and characters missing from the archive's encoding get replaced.
+    pub fn can_store_name(name: &str) -> bool {
+        #[cfg(feature = "euc-kr")]
+        let encoded = {
+            let (encoded, _, unmappable) = encoding_rs::EUC_KR.encode(name);
+            if unmappable {
+                return false;
+            }
+            encoded
+        };
+        #[cfg(not(feature = "euc-kr"))]
+        let encoded = name.as_bytes();
+        encoded.len() < RawPackFileEntry::NAME_BYTES && !encoded.contains(&0)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

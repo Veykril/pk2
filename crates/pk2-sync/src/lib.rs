@@ -396,7 +396,8 @@ where
         Ok(FileMut::new(self, chain, entry_idx))
     }
 
-    /// Creates a directory and any missing parents. Fails if the target already exists.
+    /// Creates a directory and any missing parents. Fails if the target already exists or if a
+    /// part of the path cannot be stored as an entry name.
     pub fn create_dir(&mut self, path: impl AsRef<str>) -> OpenResult<()> {
         self.chain_index.check_block_links()?;
         let path = check_root(path.as_ref())?;
@@ -497,6 +498,8 @@ where
         })
     }
 
+    /// Creates a file and any missing parents. Fails if the target already exists or if a part of
+    /// the path cannot be stored as an entry name.
     pub fn create_file<P: AsRef<str>>(&mut self, path: P) -> OpenResult<FileMut<'_, B, L>> {
         self.chain_index.check_block_links()?;
         let path = check_root(path.as_ref())?;
@@ -560,10 +563,21 @@ where
         path: &'p str,
     ) -> OpenResult<(ChainOffset, usize, &'p str)> {
         use crate::io::{allocate_empty_block, allocate_new_block_chain, write_chain_entry};
-        let (mut current_chain_index, mut components) = chain_index
+        let (mut current_chain_index, missing) = chain_index
             .validate_dir_path_until(chain, path)
             .map_err(|e| IoError::new(IoErrorKind::InvalidInput, e))?
             .ok_or_else(|| IoError::from(IoErrorKind::AlreadyExists))?;
+        // Check every missing part before writing, so that a bad one leaves no parents behind.
+        let missing: Vec<&str> = missing.collect();
+        for name in &missing {
+            if matches!(*name, "" | "." | "..") || !PackEntry::can_store_name(name) {
+                return Err(IoError::new(
+                    IoErrorKind::InvalidInput,
+                    format!("invalid entry name {name:?}"),
+                ));
+            }
+        }
+        let mut components = missing.into_iter().peekable();
 
         while let Some(component) = components.next() {
             let current_chain = chain_index
