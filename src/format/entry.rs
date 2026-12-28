@@ -69,9 +69,10 @@ impl NonEmptyEntry {
         &self.name
     }
 
+    /// Renames the entry. Fails if [`PackEntry::can_store_name`] rejects `name`.
     #[allow(clippy::result_unit_err)]
     pub fn set_name(&mut self, name: &str) -> Result<(), ()> {
-        if name.len() >= RawPackFileEntry::NAME_BYTES {
+        if !PackEntry::can_store_name(name) {
             return Err(());
         }
         self.name = Box::from(name);

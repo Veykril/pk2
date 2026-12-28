@@ -245,16 +245,18 @@ fn names_terminate_at_nul_and_writes_reserve_a_terminator() {
     assert_eq!(PackEntry::parse(&wire).unwrap().name(), Some("xx"));
 }
 
+#[cfg(feature = "euc-kr")]
 #[test]
-fn rename_limit_counts_utf8_bytes_and_rejection_preserves_the_name() {
+fn renames_reject_unstorable_names_and_preserve_the_old_one() {
     let mut entry = PackEntry::new_file("original", StreamOffset(nonzero(1)), 0, None);
     let entry = entry.as_non_empty_mut().unwrap();
-    for name in ["a".repeat(88), format!("{}a", "한".repeat(29))] {
+    for name in ["a".repeat(88), "한".repeat(44)] {
         entry.set_name(&name).unwrap();
         assert_eq!(entry.name(), name);
-        let too_long = format!("{name}b");
-        assert!(entry.set_name(&too_long).is_err());
-        assert_eq!(entry.name(), name);
+        for rejected in [&format!("{name}b"), "a\0b", "\u{1f600}"] {
+            assert!(entry.set_name(rejected).is_err(), "{rejected:?}");
+            assert_eq!(entry.name(), name);
+        }
     }
 }
 
